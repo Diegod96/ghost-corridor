@@ -30,3 +30,12 @@ tmp/
 .DS_Store
 .idea/
 .claude/
+
+# Python / uv
+.venv/
+backend/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+web/dist/

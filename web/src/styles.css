@@ -1,0 +1,33 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --bg: light-dark(#f6f7f9, #0f1115);
+  --fg: light-dark(#1a1d23, #e6e8ec);
+  --muted: light-dark(#d9dde3, #262a31);
+  --accent: light-dark(#2457c5, #7aa2ff);
+}
+
+* { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--fg); }
+
+.app { display: flex; flex-direction: column; height: 100%; }
+
+.app-header {
+  display: flex; align-items: center; gap: 1rem;
+  padding: 0.5rem 1rem; border-bottom: 1px solid var(--muted);
+}
+.app-header h1 { font-size: 1rem; margin: 0; margin-right: auto; }
+
+.mode-toggle { display: flex; border: 1px solid var(--muted); border-radius: 6px; overflow: hidden; }
+.mode-toggle a { padding: 0.25rem 0.75rem; color: inherit; text-decoration: none; font-size: 0.875rem; }
+.mode-toggle .mode-disabled { padding: 0.25rem 0.75rem; font-size: 0.875rem; opacity: 0.45; cursor: not-allowed; }
+.mode-toggle a[aria-current="page"] { background: var(--accent); color: #fff; }
+
+.health-badge { font-size: 0.75rem; padding: 0.2rem 0.5rem; border-radius: 999px; background: var(--muted); }
+.health-badge[data-health="ok"] { background: #1f7a4a; color: #fff; }
+.health-badge[data-health="down"] { background: #a33a3a; color: #fff; }
+
+.app-main { flex: 1; min-height: 0; }
+.corridor-map, .map-canvas { width: 100%; height: 100%; }
+.map-fallback { display: grid; place-content: center; height: 100%; text-align: center; padding: 1rem; }
