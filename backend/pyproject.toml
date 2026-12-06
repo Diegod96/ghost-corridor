@@ -1,0 +1,27 @@
+[project]
+name = "ghost-corridor-backend"
+version = "0.1.0"
+description = "GhostCorridor (Philadelphia) API"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "httpx",
+    "duckdb==2.0.1",
+    "gtfs-realtime-bindings==3.0.0",
+    "pydantic-ai-slim[anthropic,openai]==2.79.0",
+]
+
+[dependency-groups]
+dev = ["ruff", "ty", "pytest", "anyio"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
