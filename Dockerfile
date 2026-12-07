@@ -16,6 +16,7 @@ WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
 RUN uv sync --locked --no-dev
 COPY backend/app ./app
+COPY fixtures /app/fixtures
 COPY --from=web /web/dist /app/web/dist
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]

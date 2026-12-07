@@ -5,7 +5,7 @@ primary_region = "ewr"
   dockerfile = "Dockerfile"
 
 [env]
-  MODE = "replay"
+  MODE = "live"
 
 [http_service]
   internal_port = 8000
@@ -20,7 +20,7 @@ primary_region = "ewr"
     path = "/api/health"
     interval = "30s"
     timeout = "5s"
-    grace_period = "10s"
+    grace_period = "45s"
 
 [[vm]]
   memory = "1gb"
