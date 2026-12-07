@@ -4,15 +4,10 @@ from pathlib import Path
 import duckdb
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+
+from app.schemas import HealthResponse
 
 app = FastAPI(title="GhostCorridor API", version="0.1.0")
-
-
-class HealthResponse(BaseModel):
-    status: str
-    mode: str
-    duckdb_version: str
 
 
 @app.get("/api/health")

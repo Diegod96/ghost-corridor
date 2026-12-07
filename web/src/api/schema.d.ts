@@ -25,13 +25,66 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** FeedHealthStatus */
+        FeedHealthStatus: {
+            /** Age S */
+            age_s?: number | null;
+            /** Error Code */
+            error_code?: string | null;
+            /** Last Completed At */
+            last_completed_at?: number | null;
+            /** Last Header Ts */
+            last_header_ts?: number | null;
+            /**
+             * Ok
+             * @default false
+             */
+            ok: boolean;
+            /**
+             * Status
+             * @default unknown
+             * @enum {string}
+             */
+            status: "healthy" | "degraded" | "unknown";
+        };
         /** HealthResponse */
         HealthResponse: {
+            /**
+             * Core Ready
+             * @default false
+             */
+            core_ready: boolean;
+            /** Duckdb Memory Mb */
+            duckdb_memory_mb?: number | null;
             /** Duckdb Version */
             duckdb_version: string;
+            /** Feeds */
+            feeds?: {
+                [key: string]: components["schemas"]["FeedHealthStatus"];
+            };
+            /**
+             * Linkage Ready
+             * @default false
+             */
+            linkage_ready: boolean;
             /** Mode */
             mode: string;
-            /** Status */
+            /**
+             * Ring Buffer Size
+             * @default 0
+             */
+            ring_buffer_size: number;
+            /**
+             * Schedule Mismatch
+             * @default false
+             */
+            schedule_mismatch: boolean;
+            /** Static Match Rate */
+            static_match_rate?: number | null;
+            /**
+             * Status
+             * @default ok
+             */
             status: string;
         };
     };
