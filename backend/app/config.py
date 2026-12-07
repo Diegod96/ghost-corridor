@@ -76,6 +76,19 @@ class Settings:
     allow_replay_ai: bool = False
     live_ring_buffer_size: int = 10
     live_history_retention_s: int = 5400
+    septa_static_gtfs_fallback_url: str = (
+        "https://github.com/septadev/GTFS/releases/latest/download/gtfs_public.zip"
+    )
+    llm_provider: str = ""
+    llm_model: str = ""
+    llm_base_url: str | None = None
+    anthropic_api_key: str | None = None
+    openai_api_key: str | None = None
+    llm_timeout_s: float = 15.0
+    brief_rate_limit_per_ip: int = 10
+    brief_rate_window_s: int = 60
+    brief_daily_cap: int = 100
+    brief_prompt_version: str = "v1"
 
 
 def load_settings() -> Settings:
@@ -84,6 +97,9 @@ def load_settings() -> Settings:
 
     def env(name: str, default: str) -> str:
         return os.getenv(name) or default
+
+    def opt(name: str) -> str | None:
+        return os.getenv(name) or None
 
     mode = env("MODE", d.mode).strip().lower()
     return Settings(
@@ -106,4 +122,17 @@ def load_settings() -> Settings:
         live_history_retention_s=int(
             env("LIVE_HISTORY_RETENTION_S", str(d.live_history_retention_s))
         ),
+        septa_static_gtfs_fallback_url=env(
+            "SEPTA_STATIC_GTFS_FALLBACK_URL", d.septa_static_gtfs_fallback_url
+        ),
+        llm_provider=env("LLM_PROVIDER", d.llm_provider).strip().lower(),
+        llm_model=env("LLM_MODEL", d.llm_model).strip(),
+        llm_base_url=opt("LLM_BASE_URL"),
+        anthropic_api_key=opt("ANTHROPIC_API_KEY"),
+        openai_api_key=opt("OPENAI_API_KEY"),
+        llm_timeout_s=float(env("LLM_TIMEOUT_S", str(d.llm_timeout_s))),
+        brief_rate_limit_per_ip=int(env("BRIEF_RATE_LIMIT_PER_IP", str(d.brief_rate_limit_per_ip))),
+        brief_rate_window_s=int(env("BRIEF_RATE_WINDOW_S", str(d.brief_rate_window_s))),
+        brief_daily_cap=int(env("BRIEF_DAILY_CAP", str(d.brief_daily_cap))),
+        brief_prompt_version=env("BRIEF_PROMPT_VERSION", d.brief_prompt_version),
     )

@@ -1,0 +1,163 @@
+"""Precompute replay recordings and export them as a static, colon-free JSON bundle.
+
+`python -m app.replay_export --out ../web/dist/demo [--fixtures-dir DIR] [--default-recording-id ID]`
+
+The server's replay routes and this exporter share `load_replay_recordings` and
+`build_template_brief`, so /api/* and /demo/* serve byte-identical frames, statics and briefs.
+"""
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from app.config import load_settings
+from app.copilot import build_template_brief
+from app.db import load_tables_from_parquet, open_connection
+from app.detector import compute_frame
+from app.gtfs_etl import build_static_payload
+from app.schemas import (
+    CorridorFrame,
+    ManifestTick,
+    RecordingManifest,
+    RecordingsIndex,
+    RecordingSummary,
+    StaticPayload,
+)
+
+
+@dataclass(frozen=True)
+class ReplayRecording:
+    manifest: RecordingManifest
+    static_payload: StaticPayload
+    frames: tuple[CorridorFrame, ...]  # one per manifest tick, in manifest order
+
+
+def find_recording_dirs(fixtures_dir: Path) -> list[Path]:
+    if not fixtures_dir.is_dir():
+        return []
+    return sorted(p for p in fixtures_dir.iterdir() if (p / "manifest.json").is_file())
+
+
+def load_replay_recordings(
+    fixtures_dir: Path,
+    *,
+    threads: int = 1,
+    memory_limit: str = "384MB",
+    async_threads: int = 2,
+) -> list[ReplayRecording]:
+    """Compute every recording's static payload and frames on one throwaway DuckDB."""
+    recordings: list[ReplayRecording] = []
+    con = open_connection(
+        threads=threads, memory_limit=memory_limit, async_threads=async_threads
+    )
+    try:
+        for rec_dir in find_recording_dirs(fixtures_dir):
+            manifest = RecordingManifest.model_validate_json(
+                (rec_dir / "manifest.json").read_text()
+            )
+            load_tables_from_parquet(con, rec_dir)
+            static_payload = build_static_payload(con)
+            frames = tuple(
+                compute_frame(con, t.tick_closed_at, recording_id=manifest.recording_id)
+                for t in manifest.ticks
+            )
+            recordings.append(ReplayRecording(manifest, static_payload, frames))
+    finally:
+        con.close()
+    return sorted(recordings, key=lambda r: r.manifest.recording_id)
+
+
+def resolve_default_recording_id(recording_ids: list[str], preferred: str | None) -> str:
+    if preferred and preferred in recording_ids:
+        return preferred
+    return recording_ids[0] if recording_ids else (preferred or "")
+
+
+def canonical_json(model: BaseModel) -> str:
+    return json.dumps(model.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+
+
+def _check_no_colon(*values: str) -> None:
+    for v in values:
+        if ":" in v:
+            raise ValueError(f"exported path or URL contains a colon: {v!r}")
+
+
+def export_replay_bundle(
+    fixtures_dir: Path, out_dir: Path, *, default_recording_id: str | None = None
+) -> RecordingsIndex:
+    """Write index.json plus per-recording manifest, static, frames and template briefs."""
+    recordings = load_replay_recordings(fixtures_dir, threads=1)
+    files: dict[str, str] = {}
+
+    for rec in recordings:
+        rid = rec.manifest.recording_id
+        ticks: list[ManifestTick] = []
+        for tick, frame in zip(rec.manifest.ticks, rec.frames, strict=True):
+            t = tick.tick_closed_at
+            brief_urls: dict[str, str] = {}
+            for cid in frame.corridor_ids:
+                rel = f"{rid}/briefs/{t}/{cid}.json"
+                brief_urls[cid] = f"/demo/{rel}"
+                files[rel] = canonical_json(build_template_brief(frame, cid))
+            frame_rel = f"{rid}/frames/{t}.json"
+            files[frame_rel] = canonical_json(frame)
+            ticks.append(
+                ManifestTick(
+                    tick_closed_at=t,
+                    frame_id=frame.frame_id,
+                    frame_url=f"/demo/{frame_rel}",
+                    brief_urls=brief_urls,
+                )
+            )
+        manifest = rec.manifest.model_copy(
+            update={"static_url": f"/demo/{rid}/static.json", "ticks": ticks}
+        )
+        files[f"{rid}/static.json"] = canonical_json(rec.static_payload)
+        files[f"{rid}/manifest.json"] = canonical_json(manifest)
+        _check_no_colon(
+            manifest.static_url or "",
+            *(tk.frame_url or "" for tk in ticks),
+            *(u for tk in ticks for u in tk.brief_urls.values()),
+        )
+
+    ids = [r.manifest.recording_id for r in recordings]
+    index = RecordingsIndex(
+        default_recording_id=resolve_default_recording_id(ids, default_recording_id),
+        recordings=[
+            RecordingSummary(
+                recording_id=r.manifest.recording_id,
+                label=r.manifest.label,
+                manifest_url=f"/demo/{r.manifest.recording_id}/manifest.json",
+            )
+            for r in recordings
+        ],
+    )
+    files["index.json"] = canonical_json(index)
+    _check_no_colon(*files, *(s.manifest_url for s in index.recordings))
+
+    for rel, text in sorted(files.items()):
+        path = out_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    return index
+
+
+def main() -> None:
+    settings = load_settings()
+    parser = argparse.ArgumentParser(description="Export the static replay demo bundle.")
+    parser.add_argument("--out", type=Path, required=True, help="output dir, e.g. web/dist/demo")
+    parser.add_argument("--fixtures-dir", type=Path, default=settings.fixtures_dir)
+    parser.add_argument("--default-recording-id", default=settings.default_recording_id)
+    args = parser.parse_args()
+    index = export_replay_bundle(
+        args.fixtures_dir, args.out, default_recording_id=args.default_recording_id
+    )
+    print(f"exported {len(index.recordings)} recording(s) to {args.out}")
+
+
+if __name__ == "__main__":
+    main()

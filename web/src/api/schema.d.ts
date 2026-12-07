@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Brief */
+        post: operations["brief_api_brief_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -21,10 +38,171 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/recordings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recordings */
+        get: operations["recordings_api_recordings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/replay/{recording_id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Replay Manifest */
+        get: operations["replay_manifest_api_replay__recording_id__manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/replay/{recording_id}/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Replay State */
+        get: operations["replay_state_api_replay__recording_id__state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** State */
+        get: operations["state_api_state_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/static": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Static */
+        get: operations["static_api_static_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** BriefRequest */
+        BriefRequest: {
+            /** Corridor Id */
+            corridor_id: string;
+            /** Frame Id */
+            frame_id: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "replay" | "live";
+            /** Recording Id */
+            recording_id?: string | null;
+        };
+        /** CorridorFrame */
+        CorridorFrame: {
+            /** As Of */
+            as_of: number;
+            /** Core Ready */
+            core_ready: boolean;
+            /** Corridor Ids */
+            corridor_ids?: string[];
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceRecord"][];
+            /** Feed Health */
+            feed_health?: {
+                [key: string]: components["schemas"]["FeedHealthStatus"];
+            };
+            /** Frame Id */
+            frame_id: string;
+            /** Gate Status */
+            gate_status?: {
+                [key: string]: string;
+            };
+            /** Linkage Ready */
+            linkage_ready: boolean;
+            /** Recording Id */
+            recording_id: string;
+        };
+        /** EvidenceRecord */
+        EvidenceRecord: {
+            /** Corridor Id */
+            corridor_id: string;
+            /** Evidence Id */
+            evidence_id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "suspected_ghost" | "prediction_available_gps_missing" | "canceled" | "late_block_start" | "late" | "stalled" | "bunching" | "dock_starvation" | "dock_overflow" | "coincident_pressure";
+            /** Lat */
+            lat?: number | null;
+            /** Lon */
+            lon?: number | null;
+            /** Metric Unit */
+            metric_unit?: string | null;
+            /** Metric Value */
+            metric_value?: number | null;
+            /** Relationship */
+            relationship?: "associated_with" | null;
+            /** Route Id */
+            route_id?: string | null;
+            /**
+             * Severity
+             * @enum {string}
+             */
+            severity: "low" | "medium" | "high";
+            /** Station Id */
+            station_id?: string | null;
+            /** Stop Id */
+            stop_id?: string | null;
+            /** Summary */
+            summary: string;
+            /** Trip Id */
+            trip_id?: string | null;
+        };
         /** FeedHealthStatus */
         FeedHealthStatus: {
             /** Age S */
@@ -46,6 +224,11 @@ export interface components {
              * @enum {string}
              */
             status: "healthy" | "degraded" | "unknown";
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
         };
         /** HealthResponse */
         HealthResponse: {
@@ -87,6 +270,178 @@ export interface components {
              */
             status: string;
         };
+        /** ManifestTick */
+        ManifestTick: {
+            /** Brief Urls */
+            brief_urls?: {
+                [key: string]: string;
+            };
+            /** Frame Id */
+            frame_id: string;
+            /** Frame Url */
+            frame_url?: string | null;
+            /** Tick Closed At */
+            tick_closed_at: number;
+        };
+        /** RecordingManifest */
+        RecordingManifest: {
+            /** Created At */
+            created_at: number;
+            /** First Selectable As Of */
+            first_selectable_as_of: number;
+            /**
+             * Gtfs Source
+             * @default
+             */
+            gtfs_source: string;
+            /**
+             * Indego Source
+             * @default
+             */
+            indego_source: string;
+            /** Label */
+            label: string;
+            /** Last Selectable As Of */
+            last_selectable_as_of: number;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /** Pre Roll Start As Of */
+            pre_roll_start_as_of: number;
+            /** Recording Id */
+            recording_id: string;
+            /** Selectable Tick Count */
+            selectable_tick_count: number;
+            /** Static Url */
+            static_url?: string | null;
+            /** Tick Count */
+            tick_count: number;
+            /** Ticks */
+            ticks: components["schemas"]["ManifestTick"][];
+        };
+        /** RecordingSummary */
+        RecordingSummary: {
+            /** Label */
+            label: string;
+            /** Manifest Url */
+            manifest_url: string;
+            /** Recording Id */
+            recording_id: string;
+        };
+        /** RecordingsIndex */
+        RecordingsIndex: {
+            /** Default Recording Id */
+            default_recording_id: string;
+            /** Recordings */
+            recordings: components["schemas"]["RecordingSummary"][];
+        };
+        /** ShiftBrief */
+        ShiftBrief: {
+            /** Actions */
+            actions?: string[];
+            /** As Of */
+            as_of: number;
+            /** Corridor Id */
+            corridor_id: string;
+            /** Evidence Ids */
+            evidence_ids?: string[];
+            /** Frame Id */
+            frame_id: string;
+            /** Headline */
+            headline: string;
+            /** Model */
+            model?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "template" | "llm";
+            /** Summary */
+            summary: string;
+        };
+        /** StaticCorridorGeometry */
+        StaticCorridorGeometry: {
+            /** Coordinates */
+            coordinates: number[][];
+            /** Corridor Id */
+            corridor_id: string;
+            /** Name */
+            name: string;
+            /** Route Ids */
+            route_ids: string[];
+            /** Station Ids */
+            station_ids: string[];
+            /** Stop Ids */
+            stop_ids: string[];
+        };
+        /** StaticPayload */
+        StaticPayload: {
+            /** Bbox */
+            bbox: [
+                number,
+                number,
+                number,
+                number
+            ];
+            /**
+             * City
+             * @default Philadelphia
+             */
+            city: string;
+            /** Corridors */
+            corridors: components["schemas"]["StaticCorridorGeometry"][];
+            /** Stations */
+            stations: components["schemas"]["StaticStation"][];
+            /** Stops */
+            stops: components["schemas"]["StaticStop"][];
+        };
+        /** StaticStation */
+        StaticStation: {
+            /** Capacity */
+            capacity: number;
+            /** Corridor Ids */
+            corridor_ids?: string[];
+            /** Lat */
+            lat: number;
+            /** Lon */
+            lon: number;
+            /** Name */
+            name: string;
+            /** Station Id */
+            station_id: string;
+        };
+        /** StaticStop */
+        StaticStop: {
+            /** Corridor Ids */
+            corridor_ids?: string[];
+            /** Lat */
+            lat: number;
+            /** Lon */
+            lon: number;
+            /** Route Ids */
+            route_ids?: string[];
+            /** Stop Id */
+            stop_id: string;
+            /** Stop Name */
+            stop_name: string;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -96,6 +451,60 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    brief_api_brief_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BriefRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShiftBrief"];
+                };
+            };
+            /** @description Live mode disabled */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown corridor */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Frame expired or unknown */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -113,6 +522,165 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
                 };
+            };
+        };
+    };
+    recordings_api_recordings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingsIndex"];
+                };
+            };
+        };
+    };
+    replay_manifest_api_replay__recording_id__manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingManifest"];
+                };
+            };
+            /** @description Unknown recording */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    replay_state_api_replay__recording_id__state_get: {
+        parameters: {
+            query: {
+                asOf: number;
+            };
+            header?: never;
+            path: {
+                recording_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorFrame"];
+                };
+            };
+            /** @description Unknown recording or tick */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    state_api_state_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CorridorFrame"];
+                };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No live frame */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    static_api_static_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StaticPayload"];
+                };
+            };
+            /** @description No static payload loaded */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
