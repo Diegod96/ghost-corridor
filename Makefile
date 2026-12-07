@@ -1,4 +1,4 @@
-.PHONY: verify export-openapi export-demo dev-backend dev-web probe-feeds
+.PHONY: verify export-openapi export-demo deploy-demo dev-backend dev-web probe-feeds
 
 UV := uv run --directory backend
 
@@ -17,6 +17,11 @@ export-openapi:
 export-demo:
 	VITE_STATIC_DEMO=true pnpm --dir web build
 	$(UV) python -m app.replay_export --out ../web/dist/demo
+
+deploy-demo: export-demo
+	cd web && cf deploy ./dist --dry-run
+	printf '{"name":"ghost-corridor-demo","compatibilityDate":"2026-12-01","assets":{"notFoundHandling":"none"}}\n' > web/.cloudflare/output/v1/workers/default/worker.config.json
+	cd web && cf deploy --prebuilt
 
 dev-backend:
 	$(UV) uvicorn app.main:app --reload --port 8000

@@ -30,5 +30,5 @@ make probe-feeds      # live SEPTA/Indego field-population report (network; not 
 ```
 
 ## Deployment
-- **Static Replay Demo ($0/mo):** `web/dist` + exported replay JSON on Cloudflare Workers Static Assets (`web/wrangler.jsonc`, built with `VITE_STATIC_DEMO=true`; zero `/api/*` backend calls).
-- **Live Mode (single origin):** one always-on Fly.io machine in `ewr` (`fly.toml`, 1 GB, `/api/health` check). The `Dockerfile` bundles `web/dist` so FastAPI serves both the SPA and `/api/*` from one container. Use `fly deploy --ha=false` on the first deploy so Fly starts one machine instead of two.
+- **Static Replay Demo ($0/mo):** `web/dist` + exported replay JSON on Cloudflare Workers Static Assets (`make deploy-demo` via `cf`, matching `web/wrangler.jsonc`, built with `VITE_STATIC_DEMO=true`; zero `/api/*` backend calls; live at `https://ghost-corridor-demo.clutch-court.workers.dev`).
+- **Live Mode (single origin):** one always-on Fly.io machine in `ewr` (`fly.toml`, 1 GB, `/api/health` check; live at `https://ghost-corridor.fly.dev/`). The `Dockerfile` bundles `web/dist` so FastAPI serves both the SPA and `/api/*` from one container. Use `fly deploy --ha=false` on the first deploy so Fly starts one machine instead of two.

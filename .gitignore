@@ -8,6 +8,7 @@ out/
 dist/
 build/
 .vite/
+.cloudflare/
 *.tsbuildinfo
 
 # Environment & secrets
