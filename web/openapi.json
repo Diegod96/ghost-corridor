@@ -1,23 +1,137 @@
 {
   "components": {
     "schemas": {
+      "FeedHealthStatus": {
+        "properties": {
+          "age_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age S"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "last_completed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed At"
+          },
+          "last_header_ts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Header Ts"
+          },
+          "ok": {
+            "default": false,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "healthy",
+              "degraded",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "FeedHealthStatus",
+        "type": "object"
+      },
       "HealthResponse": {
         "properties": {
+          "core_ready": {
+            "default": false,
+            "title": "Core Ready",
+            "type": "boolean"
+          },
+          "duckdb_memory_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duckdb Memory Mb"
+          },
           "duckdb_version": {
             "title": "Duckdb Version",
             "type": "string"
+          },
+          "feeds": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FeedHealthStatus"
+            },
+            "title": "Feeds",
+            "type": "object"
+          },
+          "linkage_ready": {
+            "default": false,
+            "title": "Linkage Ready",
+            "type": "boolean"
           },
           "mode": {
             "title": "Mode",
             "type": "string"
           },
+          "ring_buffer_size": {
+            "default": 0,
+            "title": "Ring Buffer Size",
+            "type": "integer"
+          },
+          "schedule_mismatch": {
+            "default": false,
+            "title": "Schedule Mismatch",
+            "type": "boolean"
+          },
+          "static_match_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Static Match Rate"
+          },
           "status": {
+            "default": "ok",
             "title": "Status",
             "type": "string"
           }
         },
         "required": [
-          "status",
           "mode",
           "duckdb_version"
         ],
