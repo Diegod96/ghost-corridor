@@ -187,3 +187,10 @@ class ShiftBrief(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+
+
+class BriefRequest(BaseModel):
+    mode: Literal["replay", "live"]
+    frame_id: str
+    corridor_id: str
+    recording_id: str | None = None

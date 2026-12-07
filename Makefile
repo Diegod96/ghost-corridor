@@ -1,4 +1,4 @@
-.PHONY: verify export-openapi dev-backend dev-web probe-feeds
+.PHONY: verify export-openapi export-demo dev-backend dev-web probe-feeds
 
 UV := uv run --directory backend
 
@@ -13,6 +13,10 @@ verify:
 export-openapi:
 	$(UV) python -m app.export_openapi --out ../web/openapi.json
 	pnpm --dir web exec openapi-typescript openapi.json -o src/api/schema.d.ts
+
+export-demo:
+	VITE_STATIC_DEMO=true pnpm --dir web build
+	$(UV) python -m app.replay_export --out ../web/dist/demo
 
 dev-backend:
 	$(UV) uvicorn app.main:app --reload --port 8000
