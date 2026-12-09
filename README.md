@@ -9,6 +9,8 @@ A Philadelphia transit operations workbench that tracks SEPTA bus feeds (GTFS st
 
 **▶ [Try the Live Interactive Rush-Hour Demo (No Sign-In)](https://ghost-corridor-demo.clutch-court.workers.dev)**
 
+Prefer real-time data? Open [Live Mode on Fly.io](https://ghost-corridor.fly.dev), which polls the live SEPTA and Indego feeds every 60 seconds.
+
 ![GhostCorridor rush-hour replay walkthrough](docs/media/demo-walkthrough.gif)
 
 ## By the Numbers
@@ -18,7 +20,7 @@ A Philadelphia transit operations workbench that tracks SEPTA bus feeds (GTFS st
 | Observed rush-hour trips | `1,643` (from `45,439` GTFS `trip_spans`, `1,001` distinct vehicles) |
 | Philadelphia corridors | `4` (`254` static stops, `327` Indego stations, `60`-minute replay with `30` post-warmup ticks) |
 | Deterministic evidence kinds | `10`, produced by `5` DuckDB passes |
-| Offline tests | `103` `pytest` tests, plus an OpenAPI-to-TypeScript drift check in CI |
+| Offline tests | `104` `pytest` tests, plus an OpenAPI-to-TypeScript drift check in CI |
 | Demo hosting cost | `$0/mo` static replay on Cloudflare Workers |
 
 ## Jump Straight to an Incident (One-Click Deep Links)
@@ -50,7 +52,7 @@ flowchart LR
 | **Deterministic DuckDB detection, never guessed by an LLM** | Thresholds live in `backend/app/config.py` and are applied in `backend/app/detector.py`. `late` means more than 600 s behind schedule. `stalled` means late and less than 50 m of movement over 3 polls, outside a 150 m terminal buffer. `suspected_ghost` means 4 consecutive missing GPS polls mid-trip, after a 300 s start grace and before a 180 s end grace, skipping canceled trips and trips that still have live predictions. `bunching` fires when the predicted gap is under max(120 s, 25% of headway) on headways of 900 s or less. Indego docks get 15-minute OLS `dock_starvation` / `dock_overflow` forecasts, and `coincident_pressure` links bus and dock problems on the same corridor. |
 | **Grounding-checked copilot that works with more than one AI vendor** | The `pydantic-ai` model is swappable (`anthropic` or `openai`) through config. `validate_brief_grounding` rejects unknown `evidence_ids`, numbers it cannot find in the evidence, and causal wording by raising `ModelRetry`. On timeout, provider error, or the per-IP and daily rate caps, it falls back to `build_template_brief`. |
 | **Python and TypeScript contracts checked in CI** | `make verify` diffs FastAPI's OpenAPI schema against `web/openapi.json` and checks the `openapi-typescript` generated types, along with `ruff`, `ty`, `pytest`, `tsc`, and `vite build`. |
-| **Offline rush-hour replay fixtures** | A recorded 60-minute weekday AM rush hour keeps all 103 tests offline and deterministic, and lets the demo show real corridor pressure at any time of day. |
+| **Offline rush-hour replay fixtures** | A recorded 60-minute weekday AM rush hour keeps all 104 tests offline and deterministic, and lets the demo show real corridor pressure at any time of day. |
 | **One UI, two deployment targets** | A single React 19 + Vite 8 codebase keeps its state in the URL (`mode`, `recording`, `asOf`, `corridor`, `selected`). It ships either as `$0/mo` Cloudflare Workers static assets (`VITE_STATIC_DEMO=true`) or as a live-polling single-origin container (`Dockerfile` + `fly.toml`). |
 
 ## Light & Dark Interface
@@ -82,7 +84,7 @@ make verify   # ruff, ty, pytest, OpenAPI/TS drift check, web typecheck + build
 ## Deployment
 
 - **Static replay demo ($0/mo):** `make export-demo` builds `web/dist` with `VITE_STATIC_DEMO=true` and writes the replay JSON to `web/dist/demo`. `make deploy-demo` then ships it to Cloudflare Workers Static Assets with `cf`, with no `/api/*` backend. Live at [ghost-corridor-demo.clutch-court.workers.dev](https://ghost-corridor-demo.clutch-court.workers.dev).
-- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the SPA and `/api/*` from one container, polling SEPTA and Indego every 60 seconds. `fly.toml` configures it for a single Fly.io machine with an `/api/health` check.
+- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the SPA and `/api/*` from one container, polling SEPTA and Indego every 60 seconds. `fly.toml` configures it for a single Fly.io machine with an `/api/health` check; deploy with `fly deploy --ha=false`. Live at [ghost-corridor.fly.dev](https://ghost-corridor.fly.dev).
 
 ## Public Data Sources (no API keys)
 
