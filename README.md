@@ -1,34 +1,97 @@
-# GhostCorridor (Philadelphia)
+# GhostCorridor
 
-Philadelphia transit reliability workbench detecting **SEPTA "ghost buses"** and forecasting **Indego bike-share dock starvation** in real time.
+A Philadelphia transit operations workbench that tracks SEPTA bus feeds (GTFS static and GTFS-RT) alongside Indego bike-share docks (GBFS), combining deterministic DuckDB detection with a citation-grounded shift-handoff copilot.
 
-## What It Does
-- **SEPTA Ghost-Bus & Bunching Detector:** Joins **SEPTA Static GTFS** schedules against **SEPTA Live GTFS-RT** vehicle positions to deterministically identify scheduled bus trips missing live GPS pings or stalled >10 minutes behind schedule, plus corridor bunching.
-- **Indego Dock-Starvation Forecaster:** Polls **Indego Philadelphia GBFS** station feeds every 60 seconds into DuckDB to compute rolling 15-minute drain velocity and flag docks projected to empty or overflow.
-- **Rush-Hour Replay Mode:** Includes a recorded rush-hour snapshot replay so corridor analytics and demos work reliably even off-peak.
-- **Shift-Handoff Ops Copilot (Vendor-Agnostic AI):** Synthesizes corridor-level incident briefs linking SEPTA bus-service drops directly to nearby Indego dock pressure with cited routes, stop IDs, and concrete short-turn/rebalancing suggestions.
+[![Verify](https://github.com/Diegod96/ghost-corridor/actions/workflows/verify.yml/badge.svg)](https://github.com/Diegod96/ghost-corridor/actions/workflows/verify.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Backend](https://img.shields.io/badge/Backend-FastAPI_%7C_DuckDB_2.0_%7C_pydantic--ai-0f172a)
+![Frontend](https://img.shields.io/badge/Frontend-React_19_%7C_TypeScript_%7C_MapLibre_v6-1d4ed8)
 
-## Stack
-- **Backend (`backend/`):** FastAPI + DuckDB 2.0 + `pydantic-ai-slim` (Anthropic and OpenAI, swappable via config), Python 3.12 managed by `uv`
-- **Frontend (`web/`):** Vite 8 + React 19 + TanStack Router + MapLibre GL v6, typed against the backend's OpenAPI schema (`openapi-typescript`)
+**▶ [Try the Live Interactive Rush-Hour Demo (No Sign-In)](https://ghost-corridor-demo.clutch-court.workers.dev)**
 
-## Verified Free Public Data Sources (Dec 2026 — Philadelphia)
-- **SEPTA GTFS-RT Vehicle Positions (no key):** `https://www3.septa.org/gtfsrt/septa-pa-us/Vehicle/rtVehiclePosition.pb`
-- **SEPTA GTFS-RT Trip Updates (no key):** `https://www3.septa.org/gtfsrt/septa-pa-us/Trip/rtTripUpdates.pb`
-- **SEPTA GTFS-RT Service Alerts (no key):** `https://www3.septa.org/gtfsrt/septa-pa-us/Service/rtServiceAlerts.pb`
-- **SEPTA Static GTFS Schedule (no key):** `https://www3.septa.org/developer/gtfs_public.zip` (bus schedule is the nested `google_bus.zip`)
-- **Indego Philadelphia GBFS v2.1 (no key):** `https://gbfs.bcycle.com/2/bcycle_indego/gbfs.json`
+![GhostCorridor rush-hour replay walkthrough](docs/media/demo-walkthrough.gif)
 
-## Development
+## By the Numbers
+
+| Metric | Value |
+| --- | --- |
+| Observed rush-hour trips | `1,643` (from `45,439` GTFS `trip_spans`, `1,001` distinct vehicles) |
+| Philadelphia corridors | `4` (`254` static stops, `327` Indego stations, `60`-minute replay with `30` post-warmup ticks) |
+| Deterministic evidence kinds | `10`, produced by `5` DuckDB passes |
+| Offline tests | `103` `pytest` tests, plus an OpenAPI-to-TypeScript drift check in CI |
+| Demo hosting cost | `$0/mo` static replay on Cloudflare Workers |
+
+## Jump Straight to an Incident (One-Click Deep Links)
+
+| Corridor | What you will see | Link |
+| --- | --- | --- |
+| **Market-Chestnut (Route 21)** | Suspected ghost bus (11 missed GPS polls), 20th & Sansom dock `3462` draining `14 -> 1`, and coincident pressure | [Open incident](https://ghost-corridor-demo.clutch-court.workers.dev/?mode=replay&recording=rush-hour-phl&asOf=1796650920&corridor=market-chestnut&selected=EV-GHOST-market-chestnut-963519) |
+| **Broad Street (Route 16)** | Stalled bus (`+15 min` late, `<50 m` moved over 3 polls) and Broad & Girard dock `3039` draining | [Open incident](https://ghost-corridor-demo.clutch-court.workers.dev/?mode=replay&recording=rush-hour-phl&asOf=1796651040&corridor=broad&selected=EV-STALLED-broad-869320) |
+| **Girard Ave (Route G1)** | Bus bunching pair (`45 s` apart on a `9 min` headway) | [Open incident](https://ghost-corridor-demo.clutch-court.workers.dev/?mode=replay&recording=rush-hour-phl&asOf=1796650920&corridor=girard&selected=EV-BUNCH-girard-967142-967203) |
+| **Spruce-Pine (Route 12)** | Canceled trip and Foglietta Plaza dock `3049` filling (`26 -> 14` open docks) | [Open incident](https://ghost-corridor-demo.clutch-court.workers.dev/?mode=replay&recording=rush-hour-phl&asOf=1796651640&corridor=spruce-pine&selected=EV-OVERFLOW-spruce-pine-bcycle_indego_3049) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    septa["SEPTA GTFS + GTFS-RT"] --> detector
+    indego["Indego GBFS"] --> detector
+    detector["DuckDB 2.0 detector (5 deterministic passes)"] --> api["FastAPI + OpenAPI schema"]
+    api --> ui["React 19 + MapLibre GL v6 UI"]
+    api --> copilot["pydantic-ai grounded copilot (ModelRetry + template fallback)"]
+    api --> exporter["Static Replay Exporter"]
+    exporter --> cf["Cloudflare Workers demo ($0/mo)"]
+```
+
+## Key Engineering Decisions & Trade-offs
+
+| Decision | Details |
+| --- | --- |
+| **Deterministic DuckDB detection, never guessed by an LLM** | Thresholds live in `backend/app/config.py` and are applied in `backend/app/detector.py`. `late` means more than 600 s behind schedule. `stalled` means late and less than 50 m of movement over 3 polls, outside a 150 m terminal buffer. `suspected_ghost` means 4 consecutive missing GPS polls mid-trip, after a 300 s start grace and before a 180 s end grace, skipping canceled trips and trips that still have live predictions. `bunching` fires when the predicted gap is under max(120 s, 25% of headway) on headways of 900 s or less. Indego docks get 15-minute OLS `dock_starvation` / `dock_overflow` forecasts, and `coincident_pressure` links bus and dock problems on the same corridor. |
+| **Grounding-checked copilot that works with more than one AI vendor** | The `pydantic-ai` model is swappable (`anthropic` or `openai`) through config. `validate_brief_grounding` rejects unknown `evidence_ids`, numbers it cannot find in the evidence, and causal wording by raising `ModelRetry`. On timeout, provider error, or the per-IP and daily rate caps, it falls back to `build_template_brief`. |
+| **Python and TypeScript contracts checked in CI** | `make verify` diffs FastAPI's OpenAPI schema against `web/openapi.json` and checks the `openapi-typescript` generated types, along with `ruff`, `ty`, `pytest`, `tsc`, and `vite build`. |
+| **Offline rush-hour replay fixtures** | A recorded 60-minute weekday AM rush hour keeps all 103 tests offline and deterministic, and lets the demo show real corridor pressure at any time of day. |
+| **One UI, two deployment targets** | A single React 19 + Vite 8 codebase keeps its state in the URL (`mode`, `recording`, `asOf`, `corridor`, `selected`). It ships either as `$0/mo` Cloudflare Workers static assets (`VITE_STATIC_DEMO=true`) or as a live-polling single-origin container (`Dockerfile` + `fly.toml`). |
+
+## Light & Dark Interface
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshot-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshot-light.png">
+  <img alt="GhostCorridor Philadelphia workbench showing Route 21 ghost bus, Indego dock starvation, and grounded shift-handoff brief" src="docs/media/screenshot-dark.png">
+</picture>
+
+## Local Quickstart
+
+Requires Python 3.12 with `uv`, and Node with `pnpm`.
+
 ```sh
 uv sync --directory backend && pnpm --dir web install
 make dev-backend      # FastAPI on :8000
 make dev-web          # Vite dev server
 make export-openapi   # regenerate web/openapi.json + src/api/schema.d.ts after API changes
-make verify           # ruff, ty, pytest, OpenAPI/TS drift check, web typecheck + build
 make probe-feeds      # live SEPTA/Indego field-population report (network; not part of tests)
 ```
 
+## Verification
+
+```sh
+make verify   # ruff, ty, pytest, OpenAPI/TS drift check, web typecheck + build
+```
+
 ## Deployment
-- **Static Replay Demo ($0/mo):** `web/dist` + exported replay JSON on Cloudflare Workers Static Assets (`make deploy-demo` via `cf`, matching `web/wrangler.jsonc`, built with `VITE_STATIC_DEMO=true`; zero `/api/*` backend calls; live at `https://ghost-corridor-demo.clutch-court.workers.dev`).
-- **Live Mode (single origin):** one always-on Fly.io machine in `ewr` (`fly.toml`, 1 GB, `/api/health` check; live at `https://ghost-corridor.fly.dev/`). The `Dockerfile` bundles `web/dist` so FastAPI serves both the SPA and `/api/*` from one container. Use `fly deploy --ha=false` on the first deploy so Fly starts one machine instead of two.
+
+- **Static replay demo ($0/mo):** `make export-demo` builds `web/dist` with `VITE_STATIC_DEMO=true` and writes the replay JSON to `web/dist/demo`. `make deploy-demo` then ships it to Cloudflare Workers Static Assets with `cf`, with no `/api/*` backend. Live at [ghost-corridor-demo.clutch-court.workers.dev](https://ghost-corridor-demo.clutch-court.workers.dev).
+- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the SPA and `/api/*` from one container, polling SEPTA and Indego every 60 seconds. `fly.toml` configures it for a single Fly.io machine with an `/api/health` check.
+
+## Public Data Sources (no API keys)
+
+- SEPTA GTFS-RT vehicle positions: `https://www3.septa.org/gtfsrt/septa-pa-us/Vehicle/rtVehiclePosition.pb`
+- SEPTA GTFS-RT trip updates: `https://www3.septa.org/gtfsrt/septa-pa-us/Trip/rtTripUpdates.pb`
+- SEPTA GTFS-RT service alerts: `https://www3.septa.org/gtfsrt/septa-pa-us/Service/rtServiceAlerts.pb`
+- SEPTA static GTFS: `https://www3.septa.org/developer/gtfs_public.zip` (the bus schedule is the nested `google_bus.zip`)
+- Indego GBFS v2.1: `https://gbfs.bcycle.com/2/bcycle_indego/gbfs.json`
+
+## License
+
+[MIT](LICENSE)
