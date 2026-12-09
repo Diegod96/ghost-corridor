@@ -36,6 +36,7 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
+from app import main as app_main
 from app import replay_export
 from app.config import Settings
 from app.copilot import (
@@ -765,6 +766,31 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
         health = HealthResponse.model_validate(client.get("/api/health").json())
         assert (health.mode, health.ring_buffer_size) == ("replay", 0)
         assert health.core_ready == tiny_frames[-1].core_ready
+
+
+def test_live_startup_serves_before_static_bootstrap_finishes(
+    tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch
+):
+    started, cancelled = threading.Event(), threading.Event()
+
+    async def pending_initializer(*_: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()  # a SEPTA download that never finishes
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(app_main, "default_static_initializer", pending_initializer)
+    settings = Settings(mode="live", fixtures_dir=tiny_fixtures, default_recording_id=TINY_ID)
+    app = create_app(settings, start_poller=False)
+    with TestClient(app) as client:
+        assert started.wait(5)
+        assert client.get("/api/health").status_code == 200
+        static = client.get("/api/static")
+        assert static.status_code == 200  # seeded from the fixture
+        assert StaticPayload.model_validate(static.json()).stops
+    assert cancelled.is_set()
 
 
 def test_live_state_etag_and_304(empty_fixtures: Path, tiny_fixtures: Path):

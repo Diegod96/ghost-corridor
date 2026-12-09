@@ -4,6 +4,7 @@ Request handlers never touch DuckDB; they only read immutable in-memory objects.
 """
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
@@ -44,7 +45,7 @@ from app.tick import FeedFetcher
 logger = logging.getLogger(__name__)
 
 STATIC_TABLES: tuple[str, ...] = tuple(t for t in SCHEMA_TABLES if t not in LIVE_TABLES)
-STATIC_GTFS_TIMEOUT_S = 120.0
+STATIC_GTFS_TIMEOUT_S = 30.0
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 StaticInitializer = Callable[[DatabaseWorker], Awaitable[None]]
@@ -198,36 +199,63 @@ def create_app(
         ring_buffer=FrameRingBuffer(cfg.live_ring_buffer_size),
     )
 
+    async def _refresh_static_payload(db: DatabaseWorker) -> None:
+        static, mem = await db.run(_static_and_memory)
+        runtime.static_payload, runtime.live_duckdb_memory_mb = static, mem
+
+    async def _bootstrap_live(db: DatabaseWorker, client: httpx.AsyncClient) -> None:
+        """Refresh live static tables after the port is bound, then start polling."""
+        try:
+            await default_static_initializer(db, cfg, client)
+            await _refresh_static_payload(db)
+        except Exception:
+            logger.exception("live static bootstrap failed; keeping fixture static tables")
+        if start_poller and runtime.poller is not None:
+            runtime.poller.start()
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         apply_startup_model_guard(cfg)
         await asyncio.to_thread(precompute_replay, runtime)
+        bootstrap: asyncio.Task[None] | None = None
         try:
             if cfg.mode == "live":
-                runtime.live_db = DatabaseWorker(
+                db = runtime.live_db = DatabaseWorker(
                     threads=cfg.duckdb_live_threads,
                     memory_limit=cfg.duckdb_memory_limit,
                     async_threads=cfg.duckdb_async_threads,
                 )
-                runtime.http_client = httpx.AsyncClient(follow_redirects=True)
-                if static_initializer is not None:
-                    await static_initializer(runtime.live_db)
-                else:
-                    await default_static_initializer(runtime.live_db, cfg, runtime.http_client)
-                static, mem = await runtime.live_db.run(_static_and_memory)
-                runtime.static_payload, runtime.live_duckdb_memory_mb = static, mem
+                client = runtime.http_client = httpx.AsyncClient(follow_redirects=True)
                 runtime.poller = LivePoller(
-                    runtime.live_db,
+                    db,
                     cfg,
                     runtime.ring_buffer,
-                    client=runtime.http_client,
+                    client=client,
                     fetchers=fetchers,
                     clock=clock,
                 )
-                if start_poller:
-                    runtime.poller.start()
+                if static_initializer is not None:
+                    await static_initializer(db)
+                    await _refresh_static_payload(db)
+                    if start_poller:
+                        runtime.poller.start()
+                else:
+                    # Seed from the bundled fixture so the port binds in seconds, not minutes.
+                    fixture = cfg.fixtures_dir / cfg.default_recording_id
+                    if (fixture / "manifest.json").is_file():
+                        await db.run(
+                            lambda con: load_tables_from_parquet(con, fixture, STATIC_TABLES)
+                        )
+                        await _refresh_static_payload(db)
+                    bootstrap = asyncio.create_task(
+                        _bootstrap_live(db, client), name="live-bootstrap"
+                    )
             yield
         finally:
+            if bootstrap is not None:
+                bootstrap.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await bootstrap
             if runtime.poller is not None:
                 await runtime.poller.stop()
             if runtime.live_db is not None:
