@@ -1,0 +1,196 @@
+{
+  "created_at": 1796595596,
+  "first_selectable_as_of": 1796650200,
+  "gtfs_source": "SEPTA google_bus.zip v202611220 from https://www3.septa.org/developer/gtfs_public.zip (fetched 2026-12-06T17:19:56-05:00)",
+  "indego_source": "Indego GBFS v2.1 https://gbfs.bcycle.com/2/bcycle_indego/station_information.json + https://gbfs.bcycle.com/2/bcycle_indego/station_status.json (fetched 2026-12-06T17:19:56-05:00)",
+  "label": "Philadelphia Weekday AM Rush Hour (Schedule-Seeded)",
+  "last_selectable_as_of": 1796651940,
+  "notes": "seed-rush-hour: 1661 real SEPTA trips active 20261207 08:00-08:59 ET from the real schedule; live Indego baseline. Scenarios: suspected ghost trip 963519 (route 21, market-chestnut) missing from 08:32 with dock bcycle_indego_3462 draining 14->1; stalled/late trip 869320 (route 16, broad) frozen 08:33-08:46, +15 min, dock bcycle_indego_3039 draining; bunched G1 trips 967142/967203 (girard); canceled trip 868634 (route 12, spruce-pine); dock bcycle_indego_3049 filling.",
+  "pre_roll_start_as_of": 1796648400,
+  "recording_id": "rush-hour-phl",
+  "selectable_tick_count": 30,
+  "static_url": null,
+  "tick_count": 60,
+  "ticks": [
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650200",
+      "frame_url": null,
+      "tick_closed_at": 1796650200
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650260",
+      "frame_url": null,
+      "tick_closed_at": 1796650260
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650320",
+      "frame_url": null,
+      "tick_closed_at": 1796650320
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650380",
+      "frame_url": null,
+      "tick_closed_at": 1796650380
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650440",
+      "frame_url": null,
+      "tick_closed_at": 1796650440
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650500",
+      "frame_url": null,
+      "tick_closed_at": 1796650500
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650560",
+      "frame_url": null,
+      "tick_closed_at": 1796650560
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650620",
+      "frame_url": null,
+      "tick_closed_at": 1796650620
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650680",
+      "frame_url": null,
+      "tick_closed_at": 1796650680
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650740",
+      "frame_url": null,
+      "tick_closed_at": 1796650740
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650800",
+      "frame_url": null,
+      "tick_closed_at": 1796650800
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650860",
+      "frame_url": null,
+      "tick_closed_at": 1796650860
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650920",
+      "frame_url": null,
+      "tick_closed_at": 1796650920
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796650980",
+      "frame_url": null,
+      "tick_closed_at": 1796650980
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651040",
+      "frame_url": null,
+      "tick_closed_at": 1796651040
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651100",
+      "frame_url": null,
+      "tick_closed_at": 1796651100
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651160",
+      "frame_url": null,
+      "tick_closed_at": 1796651160
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651220",
+      "frame_url": null,
+      "tick_closed_at": 1796651220
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651280",
+      "frame_url": null,
+      "tick_closed_at": 1796651280
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651340",
+      "frame_url": null,
+      "tick_closed_at": 1796651340
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651400",
+      "frame_url": null,
+      "tick_closed_at": 1796651400
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651460",
+      "frame_url": null,
+      "tick_closed_at": 1796651460
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651520",
+      "frame_url": null,
+      "tick_closed_at": 1796651520
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651580",
+      "frame_url": null,
+      "tick_closed_at": 1796651580
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651640",
+      "frame_url": null,
+      "tick_closed_at": 1796651640
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651700",
+      "frame_url": null,
+      "tick_closed_at": 1796651700
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651760",
+      "frame_url": null,
+      "tick_closed_at": 1796651760
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651820",
+      "frame_url": null,
+      "tick_closed_at": 1796651820
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651880",
+      "frame_url": null,
+      "tick_closed_at": 1796651880
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "rush-hour-phl:1796651940",
+      "frame_url": null,
+      "tick_closed_at": 1796651940
+    }
+  ]
+}

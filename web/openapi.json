@@ -1,0 +1,1106 @@
+{
+  "components": {
+    "schemas": {
+      "BriefRequest": {
+        "properties": {
+          "corridor_id": {
+            "title": "Corridor Id",
+            "type": "string"
+          },
+          "frame_id": {
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "replay",
+              "live"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "recording_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recording Id"
+          }
+        },
+        "required": [
+          "mode",
+          "frame_id",
+          "corridor_id"
+        ],
+        "title": "BriefRequest",
+        "type": "object"
+      },
+      "CorridorFrame": {
+        "properties": {
+          "as_of": {
+            "title": "As Of",
+            "type": "integer"
+          },
+          "core_ready": {
+            "title": "Core Ready",
+            "type": "boolean"
+          },
+          "corridor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Corridor Ids",
+            "type": "array"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceRecord"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
+          "feed_health": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FeedHealthStatus"
+            },
+            "title": "Feed Health",
+            "type": "object"
+          },
+          "frame_id": {
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "gate_status": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Gate Status",
+            "type": "object"
+          },
+          "linkage_ready": {
+            "title": "Linkage Ready",
+            "type": "boolean"
+          },
+          "recording_id": {
+            "title": "Recording Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "frame_id",
+          "recording_id",
+          "as_of",
+          "core_ready",
+          "linkage_ready"
+        ],
+        "title": "CorridorFrame",
+        "type": "object"
+      },
+      "EvidenceRecord": {
+        "properties": {
+          "corridor_id": {
+            "title": "Corridor Id",
+            "type": "string"
+          },
+          "evidence_id": {
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "suspected_ghost",
+              "prediction_available_gps_missing",
+              "canceled",
+              "late_block_start",
+              "late",
+              "stalled",
+              "bunching",
+              "dock_starvation",
+              "dock_overflow",
+              "coincident_pressure"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "lat": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lat"
+          },
+          "lon": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Lon"
+          },
+          "metric_unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Unit"
+          },
+          "metric_value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Value"
+          },
+          "relationship": {
+            "anyOf": [
+              {
+                "const": "associated_with",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relationship"
+          },
+          "route_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Id"
+          },
+          "severity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "station_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Station Id"
+          },
+          "stop_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Id"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "trip_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trip Id"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "kind",
+          "severity",
+          "corridor_id",
+          "summary"
+        ],
+        "title": "EvidenceRecord",
+        "type": "object"
+      },
+      "FeedHealthStatus": {
+        "properties": {
+          "age_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Age S"
+          },
+          "error_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Code"
+          },
+          "last_completed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Completed At"
+          },
+          "last_header_ts": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Header Ts"
+          },
+          "ok": {
+            "default": false,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "status": {
+            "default": "unknown",
+            "enum": [
+              "healthy",
+              "degraded",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "title": "FeedHealthStatus",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "core_ready": {
+            "default": false,
+            "title": "Core Ready",
+            "type": "boolean"
+          },
+          "duckdb_memory_mb": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duckdb Memory Mb"
+          },
+          "duckdb_version": {
+            "title": "Duckdb Version",
+            "type": "string"
+          },
+          "feeds": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FeedHealthStatus"
+            },
+            "title": "Feeds",
+            "type": "object"
+          },
+          "linkage_ready": {
+            "default": false,
+            "title": "Linkage Ready",
+            "type": "boolean"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "string"
+          },
+          "ring_buffer_size": {
+            "default": 0,
+            "title": "Ring Buffer Size",
+            "type": "integer"
+          },
+          "schedule_mismatch": {
+            "default": false,
+            "title": "Schedule Mismatch",
+            "type": "boolean"
+          },
+          "static_match_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Static Match Rate"
+          },
+          "status": {
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "duckdb_version"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "ManifestTick": {
+        "properties": {
+          "brief_urls": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Brief Urls",
+            "type": "object"
+          },
+          "frame_id": {
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "frame_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Url"
+          },
+          "tick_closed_at": {
+            "title": "Tick Closed At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "tick_closed_at",
+          "frame_id"
+        ],
+        "title": "ManifestTick",
+        "type": "object"
+      },
+      "RecordingManifest": {
+        "properties": {
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "first_selectable_as_of": {
+            "title": "First Selectable As Of",
+            "type": "integer"
+          },
+          "gtfs_source": {
+            "default": "",
+            "title": "Gtfs Source",
+            "type": "string"
+          },
+          "indego_source": {
+            "default": "",
+            "title": "Indego Source",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "last_selectable_as_of": {
+            "title": "Last Selectable As Of",
+            "type": "integer"
+          },
+          "notes": {
+            "default": "",
+            "title": "Notes",
+            "type": "string"
+          },
+          "pre_roll_start_as_of": {
+            "title": "Pre Roll Start As Of",
+            "type": "integer"
+          },
+          "recording_id": {
+            "title": "Recording Id",
+            "type": "string"
+          },
+          "selectable_tick_count": {
+            "title": "Selectable Tick Count",
+            "type": "integer"
+          },
+          "static_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Static Url"
+          },
+          "tick_count": {
+            "title": "Tick Count",
+            "type": "integer"
+          },
+          "ticks": {
+            "items": {
+              "$ref": "#/components/schemas/ManifestTick"
+            },
+            "title": "Ticks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "recording_id",
+          "label",
+          "created_at",
+          "first_selectable_as_of",
+          "last_selectable_as_of",
+          "pre_roll_start_as_of",
+          "tick_count",
+          "selectable_tick_count",
+          "ticks"
+        ],
+        "title": "RecordingManifest",
+        "type": "object"
+      },
+      "RecordingSummary": {
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "manifest_url": {
+            "title": "Manifest Url",
+            "type": "string"
+          },
+          "recording_id": {
+            "title": "Recording Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "recording_id",
+          "label",
+          "manifest_url"
+        ],
+        "title": "RecordingSummary",
+        "type": "object"
+      },
+      "RecordingsIndex": {
+        "properties": {
+          "default_recording_id": {
+            "title": "Default Recording Id",
+            "type": "string"
+          },
+          "recordings": {
+            "items": {
+              "$ref": "#/components/schemas/RecordingSummary"
+            },
+            "title": "Recordings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "default_recording_id",
+          "recordings"
+        ],
+        "title": "RecordingsIndex",
+        "type": "object"
+      },
+      "ShiftBrief": {
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "as_of": {
+            "title": "As Of",
+            "type": "integer"
+          },
+          "corridor_id": {
+            "title": "Corridor Id",
+            "type": "string"
+          },
+          "evidence_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "frame_id": {
+            "title": "Frame Id",
+            "type": "string"
+          },
+          "headline": {
+            "title": "Headline",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "source": {
+            "enum": [
+              "template",
+              "llm"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "frame_id",
+          "corridor_id",
+          "as_of",
+          "source",
+          "headline",
+          "summary"
+        ],
+        "title": "ShiftBrief",
+        "type": "object"
+      },
+      "StaticCorridorGeometry": {
+        "properties": {
+          "coordinates": {
+            "items": {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            "title": "Coordinates",
+            "type": "array"
+          },
+          "corridor_id": {
+            "title": "Corridor Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "route_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Route Ids",
+            "type": "array"
+          },
+          "station_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Station Ids",
+            "type": "array"
+          },
+          "stop_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stop Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "corridor_id",
+          "name",
+          "route_ids",
+          "stop_ids",
+          "station_ids",
+          "coordinates"
+        ],
+        "title": "StaticCorridorGeometry",
+        "type": "object"
+      },
+      "StaticPayload": {
+        "properties": {
+          "bbox": {
+            "maxItems": 4,
+            "minItems": 4,
+            "prefixItems": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Bbox",
+            "type": "array"
+          },
+          "city": {
+            "default": "Philadelphia",
+            "title": "City",
+            "type": "string"
+          },
+          "corridors": {
+            "items": {
+              "$ref": "#/components/schemas/StaticCorridorGeometry"
+            },
+            "title": "Corridors",
+            "type": "array"
+          },
+          "stations": {
+            "items": {
+              "$ref": "#/components/schemas/StaticStation"
+            },
+            "title": "Stations",
+            "type": "array"
+          },
+          "stops": {
+            "items": {
+              "$ref": "#/components/schemas/StaticStop"
+            },
+            "title": "Stops",
+            "type": "array"
+          }
+        },
+        "required": [
+          "bbox",
+          "corridors",
+          "stops",
+          "stations"
+        ],
+        "title": "StaticPayload",
+        "type": "object"
+      },
+      "StaticStation": {
+        "properties": {
+          "capacity": {
+            "title": "Capacity",
+            "type": "integer"
+          },
+          "corridor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Corridor Ids",
+            "type": "array"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lon": {
+            "title": "Lon",
+            "type": "number"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "station_id": {
+            "title": "Station Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "station_id",
+          "name",
+          "lat",
+          "lon",
+          "capacity"
+        ],
+        "title": "StaticStation",
+        "type": "object"
+      },
+      "StaticStop": {
+        "properties": {
+          "corridor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Corridor Ids",
+            "type": "array"
+          },
+          "lat": {
+            "title": "Lat",
+            "type": "number"
+          },
+          "lon": {
+            "title": "Lon",
+            "type": "number"
+          },
+          "route_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Route Ids",
+            "type": "array"
+          },
+          "stop_id": {
+            "title": "Stop Id",
+            "type": "string"
+          },
+          "stop_name": {
+            "title": "Stop Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stop_id",
+          "stop_name",
+          "lat",
+          "lon"
+        ],
+        "title": "StaticStop",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "GhostCorridor API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/brief": {
+      "post": {
+        "operationId": "brief_api_brief_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BriefRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShiftBrief"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "description": "Live mode disabled"
+          },
+          "404": {
+            "description": "Unknown corridor"
+          },
+          "410": {
+            "description": "Frame expired or unknown"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Brief"
+      }
+    },
+    "/api/health": {
+      "get": {
+        "operationId": "health_api_health_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Health"
+      }
+    },
+    "/api/recordings": {
+      "get": {
+        "operationId": "recordings_api_recordings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingsIndex"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Recordings"
+      }
+    },
+    "/api/replay/{recording_id}/manifest": {
+      "get": {
+        "operationId": "replay_manifest_api_replay__recording_id__manifest_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingManifest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Unknown recording"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replay Manifest"
+      }
+    },
+    "/api/replay/{recording_id}/state": {
+      "get": {
+        "operationId": "replay_state_api_replay__recording_id__state_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recording_id",
+            "required": true,
+            "schema": {
+              "title": "Recording Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "asOf",
+            "required": true,
+            "schema": {
+              "title": "Asof",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorridorFrame"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "Unknown recording or tick"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Replay State"
+      }
+    },
+    "/api/state": {
+      "get": {
+        "operationId": "state_api_state_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CorridorFrame"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "304": {
+            "description": "Not Modified"
+          },
+          "404": {
+            "description": "No live frame"
+          }
+        },
+        "summary": "State"
+      }
+    },
+    "/api/static": {
+      "get": {
+        "operationId": "static_api_static_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaticPayload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No static payload loaded"
+          }
+        },
+        "summary": "Static"
+      }
+    }
+  }
+}

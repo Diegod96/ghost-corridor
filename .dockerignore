@@ -1,0 +1,14 @@
+.git
+**/node_modules
+**/.venv
+web/dist
+**/.pytest_cache
+**/.ruff_cache
+**/__pycache__
+*.duckdb*
+**/*.duckdb*
+data/raw
+.env*
+**/.env*
+tmp
+.claude
