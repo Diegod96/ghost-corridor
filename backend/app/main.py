@@ -278,7 +278,8 @@ def create_app(
         return runtime.replay_last_frames.get(runtime.default_recording_id)
 
     @app.get("/api/health")
-    def health() -> HealthResponse:
+    async def health(response: Response) -> HealthResponse:
+        response.headers["Cache-Control"] = "no-store"
         frame = _health_frame()
         gate = frame.gate_status if frame else {}
         rate = gate.get("static_match_rate")
@@ -293,6 +294,7 @@ def create_app(
             core_ready=frame.core_ready if frame else False,
             linkage_ready=frame.linkage_ready if frame else False,
             ring_buffer_size=len(runtime.ring_buffer),
+            live=runtime.poller.health(frame) if cfg.mode == "live" and runtime.poller else None,
         )
 
     @app.get("/api/recordings")

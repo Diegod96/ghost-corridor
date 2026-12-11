@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import {
   ApiError,
@@ -26,18 +26,46 @@ import { IncidentFeed } from "./components/IncidentFeed";
 import { OpsHeader } from "./components/OpsHeader";
 import { ReplayScrubber } from "./components/ReplayScrubber";
 import { formatEtWithZone } from "./lib/time";
-import { CorridorMap } from "./map/CorridorMap";
+import type { CorridorMapProps } from "./map/CorridorMap";
 import type { AppSearch } from "./router";
 
 const route = getRouteApi("/");
 
 const LIVE_POLL_MS = 15_000;
+const LIVE_REQUEST_TIMEOUT_MS = 10_000;
 const PLAYBACK_STEP_MS = 1_500;
 const FALLBACK_CORRIDOR = "market-chestnut";
 
 type LoadError = { kind: "stale-recording"; recordingId: string; message: string } | { kind: "error"; message: string };
 type FrameError = { kind: "not-found"; asOf: number; message: string } | { kind: "error"; message: string };
 type LiveError = { kind: "no-live-frame"; message: string } | { kind: "error"; message: string };
+
+function CorridorMapPane(props: CorridorMapProps) {
+  const [MapComponent, setMapComponent] = useState<ComponentType<CorridorMapProps> | "failed" | null>(null);
+
+  // Let the dashboard render and start fetching its data while MapLibre loads.
+  useEffect(() => {
+    let active = true;
+    void import("./map/CorridorMap").then(
+      ({ CorridorMap }) => {
+        if (active) setMapComponent(() => CorridorMap);
+      },
+      (error: unknown) => {
+        if (!active) return;
+        console.error("Could not load the corridor map", error);
+        setMapComponent("failed");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (MapComponent === "failed") {
+    return <p className="map-message" role="alert">Could not load the corridor map. Reload the page to try again.</p>;
+  }
+  return MapComponent ? <MapComponent {...props} /> : <p className="map-message" role="status">Loading corridor map…</p>;
+}
 
 function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return `${err.message} (${err.code})`;
@@ -83,6 +111,7 @@ export function App() {
   const [frameLoading, setFrameLoading] = useState(false);
   const [frameError, setFrameError] = useState<FrameError | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [liveHealthUnavailable, setLiveHealthUnavailable] = useState(false);
   const [liveError, setLiveError] = useState<LiveError | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -123,6 +152,8 @@ export function App() {
     setFrameError(null);
     setFrameLoading(false);
     setLiveError(null);
+    setHealth(null);
+    setLiveHealthUnavailable(false);
     setIsPlaying(false);
   }, [effectiveMode]);
 
@@ -219,31 +250,19 @@ export function App() {
     };
   }, [effectiveMode, recordingId, activeAsOf, frameUrl]);
 
-  // --- Replay on a real server: health once, errors ignored -----------------
-  useEffect(() => {
-    if (IS_STATIC_DEMO || effectiveMode !== "replay") return;
-    const ctrl = new AbortController();
-    fetchHealth(ctrl.signal)
-      .then((h) => {
-        if (!ctrl.signal.aborted) setHealth(h);
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, [effectiveMode]);
-
   // --- Live: poll /api/state (ETag aware) + /api/health every 15s -----------
   useEffect(() => {
     if (IS_STATIC_DEMO || effectiveMode !== "live") return;
     let etag: string | null = null;
     let disposed = false;
-    const inflight = new Set<AbortController>();
+    let inflight: AbortController | null = null;
 
     const poll = () => {
-      const ctrl = new AbortController();
-      inflight.add(ctrl);
-      const done = () => inflight.delete(ctrl);
+      if (inflight) return;
+      const ctrl = (inflight = new AbortController());
+      const deadline = window.setTimeout(() => ctrl.abort(), LIVE_REQUEST_TIMEOUT_MS);
 
-      fetchLiveState({ etag, signal: ctrl.signal })
+      const stateRequest = fetchLiveState({ etag, signal: ctrl.signal })
         .then((result) => {
           if (disposed || ctrl.signal.aborted) return;
           etag = result.etag;
@@ -251,22 +270,30 @@ export function App() {
           if (!result.notModified) setFrame(result.frame);
         })
         .catch((err: unknown) => {
-          if (disposed || isAbortError(err) || ctrl.signal.aborted) return;
-          if (err instanceof ApiError && err.status === 404) {
+          if (disposed) return;
+          if (err instanceof ApiError && err.code === "no_live_frame") {
             etag = null;
             setFrame(null);
             setLiveError({ kind: "no-live-frame", message: errorMessage(err) });
           } else {
-            setLiveError({ kind: "error", message: errorMessage(err) });
+            setLiveError({ kind: "error", message: ctrl.signal.aborted ? "Request timed out" : errorMessage(err) });
           }
-        })
-        .finally(done);
+        });
 
-      fetchHealth(ctrl.signal)
+      const healthRequest = fetchHealth(ctrl.signal)
         .then((h) => {
-          if (!disposed && !ctrl.signal.aborted) setHealth(h);
+          if (disposed || ctrl.signal.aborted) return;
+          setHealth(h);
+          setLiveHealthUnavailable(false);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!disposed) setLiveHealthUnavailable(true);
+        });
+
+      void Promise.allSettled([stateRequest, healthRequest]).then(() => {
+        window.clearTimeout(deadline);
+        inflight = null;
+      });
     };
 
     poll();
@@ -274,8 +301,7 @@ export function App() {
     return () => {
       disposed = true;
       window.clearInterval(timer);
-      inflight.forEach((c) => c.abort());
-      inflight.clear();
+      inflight?.abort();
     };
   }, [effectiveMode]);
 
@@ -483,6 +509,7 @@ export function App() {
         isStaticDemo={IS_STATIC_DEMO}
         frame={frame}
         health={isReplay ? null : health}
+        liveHealthUnavailable={liveHealthUnavailable}
         corridors={corridors}
         activeCorridor={activeCorridor}
         shareUrl={shareUrl}
@@ -571,7 +598,7 @@ export function App() {
 
       <main className="app-main">
         <section className="app-map" aria-label="Corridor map">
-          <CorridorMap
+          <CorridorMapPane
             mode={effectiveMode}
             staticPayload={staticPayload}
             frame={frame}

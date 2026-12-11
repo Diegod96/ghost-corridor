@@ -462,6 +462,12 @@ select {
   height: 100%;
 }
 
+.map-message {
+  padding: 1rem;
+  margin: 0;
+  color: var(--text-dim);
+}
+
 .map-fallback {
   display: grid;
   height: 100%;
