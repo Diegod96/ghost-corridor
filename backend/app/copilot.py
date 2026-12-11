@@ -18,9 +18,11 @@ from decimal import Decimal, InvalidOperation
 from typing import Literal
 from zoneinfo import ZoneInfo
 
+from httpx2 import AsyncClient
 from pydantic_ai import Agent, ModelRetry, RunContext, models
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior
 from pydantic_ai.models import Model
+from pydantic_ai.settings import ModelSettings
 
 from app.config import DETECTION_CONFIG, Settings
 from app.corridors import CURATED_CORRIDORS, CURATED_CORRIDORS_BY_ID
@@ -247,7 +249,12 @@ class ResolvedModel:
     model_name: str
 
 
-def build_model(settings: Settings) -> ResolvedModel | None:
+def build_model(
+    settings: Settings,
+    *,
+    http_client: AsyncClient | None = None,
+    model_settings: ModelSettings | None = None,
+) -> ResolvedModel | None:
     """The configured provider model, or None when LLM_PROVIDER/LLM_MODEL/key are unset."""
     provider, name = settings.llm_provider, settings.llm_model
     if not provider or not name:
@@ -262,8 +269,11 @@ def build_model(settings: Settings) -> ResolvedModel | None:
             return ResolvedModel(
                 AnthropicModel(
                     name,
+                    settings=model_settings,
                     provider=AnthropicProvider(
-                        api_key=settings.anthropic_api_key, base_url=settings.llm_base_url
+                        api_key=settings.anthropic_api_key,
+                        base_url=settings.llm_base_url,
+                        http_client=http_client,
                     ),
                 ),
                 provider,
@@ -278,8 +288,11 @@ def build_model(settings: Settings) -> ResolvedModel | None:
             return ResolvedModel(
                 OpenAIChatModel(
                     name,
+                    settings=model_settings,
                     provider=OpenAIProvider(
-                        base_url=settings.llm_base_url, api_key=settings.openai_api_key
+                        base_url=settings.llm_base_url,
+                        api_key=settings.openai_api_key,
+                        http_client=http_client,
                     ),
                 ),
                 provider,
