@@ -529,7 +529,7 @@ export function App() {
         {isReplay && frameError?.kind === "not-found" ? (
           <div className="app-banner app-banner--warning" role="alert" data-error-kind="frame-not-found">
             <span>
-              No recorded frame at {formatEtWithZone(frameError.asOf)} (<code>asOf={frameError.asOf}</code>) in this
+              No replay frame at {formatEtWithZone(frameError.asOf)} (<code>asOf={frameError.asOf}</code>) in this
               recording.
             </span>
             {firstSelectableAsOf !== null ? (
