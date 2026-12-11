@@ -116,7 +116,7 @@ export function CopilotDrawer({
       {brief ? (
         <article className="copilot-brief">
           <div className="copilot-pinned" data-pinned-elsewhere={isPinnedElsewhere || undefined}>
-            <span className="copilot-pinned-time">Recorded {formatEtWithZone(brief.as_of)}</span>
+            <span className="copilot-pinned-time">Frame at {formatEtWithZone(brief.as_of)}</span>
             <span className="copilot-pinned-frame">{brief.frame_id}</span>
             <span className="copilot-pinned-corridor">{corridorName(brief.corridor_id)}</span>
             <span className="copilot-source" data-source={brief.source}>
