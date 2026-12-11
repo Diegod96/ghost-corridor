@@ -40,3 +40,5 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 web/dist/
+web/playwright-report/
+web/test-results/
