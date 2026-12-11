@@ -7,6 +7,7 @@ committed fixture, and one module-scoped group exercises the real fixtures/rush-
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -731,6 +732,94 @@ def test_temporary_replay_duckdb_is_closed_after_startup(
             captured[0].execute("SELECT 1")
 
 
+def _replace_station_names(recording: Path, name: str) -> None:
+    with open_connection() as con:
+        load_tables_from_parquet(con, recording, ("station_information",))
+        con.execute("UPDATE station_information SET name = ?", [name])
+        export_tables_to_parquet(con, recording, ("station_information",))
+
+
+def test_startup_bundle_is_deterministic_and_keeps_recordings_separate(
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fixtures = tmp_path / "fixtures"
+    shutil.copytree(tiny_fixtures, fixtures)
+    other_id = "second-phl"
+    other = shutil.copytree(fixtures / TINY_ID, fixtures / "other-directory")
+    manifest_path = other / "manifest.json"
+    manifest = RecordingManifest.model_validate_json(manifest_path.read_bytes())
+    second_manifest = manifest.model_copy(update={"recording_id": other_id})
+    manifest_path.write_text(second_manifest.model_dump_json())
+    _replace_station_names(other, "Second recording station")
+
+    path = tmp_path / "startup.json"
+    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", path)
+    replay_export.export_startup_bundle(fixtures, path)
+    original = path.read_bytes()
+    replay_export.export_startup_bundle(fixtures, path)
+    assert path.read_bytes() == original
+
+    fixtures = fixtures.rename(tmp_path / "moved-fixtures")
+    recordings = replay_export.load_startup_bundle(fixtures)
+    assert recordings is not None
+    assert {rec.manifest.recording_id: rec.fixture_dir for rec in recordings} == {
+        TINY_ID: fixtures / TINY_ID,
+        other_id: fixtures / other.name,
+    }
+
+    def unexpected_connection(**_: Any) -> None:
+        pytest.fail("valid startup bundle opened a replay database")
+
+    monkeypatch.setattr(replay_export, "open_connection", unexpected_connection)
+    with TestClient(_replay_app(fixtures, default_recording_id=other_id)) as client:
+        index = RecordingsIndex.model_validate(client.get("/api/recordings").json())
+        assert index.default_recording_id == other_id
+        assert [recording.recording_id for recording in index.recordings] == [other_id, TINY_ID]
+        static = StaticPayload.model_validate(client.get("/api/static").json())
+        assert {station.name for station in static.stations} == {"Second recording station"}
+        for recording in index.recordings:
+            manifest = RecordingManifest.model_validate(client.get(recording.manifest_url).json())
+            assert [tick.tick_closed_at for tick in manifest.ticks] == TINY_TICKS
+            for tick in manifest.ticks:
+                assert tick.frame_url is not None
+                frame = CorridorFrame.model_validate(client.get(tick.frame_url).json())
+                assert frame.recording_id == recording.recording_id
+                assert frame.frame_id == f"{recording.recording_id}:{tick.tick_closed_at}"
+
+    with TestClient(_live_app(fixtures, fixtures, Clock(LIVE_T0))) as client:
+        assert client.get(f"/api/replay/{TINY_ID}/state?asOf={TINY_TICKS[-1]}").status_code == 200
+        assert client.get("/api/state").status_code == 404
+        health = HealthResponse.model_validate(client.get("/api/health").json())
+        assert health.ring_buffer_size == 0
+        assert not health.core_ready and not health.linkage_ready
+
+
+@pytest.mark.parametrize("change", ["manifest", "parquet", "corrupt bundle"])
+def test_startup_bundle_falls_back_to_current_fixtures(
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+):
+    fixtures = shutil.copytree(tiny_fixtures, tmp_path / "fixtures")
+    path = tmp_path / "startup.json"
+    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", path)
+    replay_export.export_startup_bundle(fixtures, path)
+    if change == "manifest":
+        manifest = fixtures / TINY_ID / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes().replace(b"Tiny PHL", b"New  PHL"))
+    elif change == "parquet":
+        _replace_station_names(fixtures / TINY_ID, "Updated station")
+    else:
+        path.write_text("{")
+
+    with TestClient(_replay_app(fixtures)) as client:
+        assert replay_export.load_startup_bundle(fixtures) is None
+        assert client.get(f"/api/replay/{TINY_ID}/state?asOf={TINY_TICKS[-1]}").status_code == 200
+        if change == "manifest":
+            assert client.get(f"/api/replay/{TINY_ID}/manifest").json()["label"] == "New  PHL"
+        elif change == "parquet":
+            static = StaticPayload.model_validate(client.get("/api/static").json())
+            assert {station.name for station in static.stations} == {"Updated station"}
+
+
 def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFrame]):
     with TestClient(_replay_app(tiny_fixtures)) as client:
         index = RecordingsIndex.model_validate(client.get("/api/recordings").json())
@@ -1021,9 +1110,12 @@ def canonical_real() -> tuple[StaticPayload, dict[int, CorridorFrame]]:
 
 
 @pytest.fixture(scope="module")
-def real_replay_client() -> Iterator[TestClient]:
+def real_replay_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    startup_path = tmp_path_factory.mktemp("startup") / "replay.json"
+    replay_export.export_startup_bundle(REAL_FIXTURES_DIR, startup_path)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(models, "ALLOW_MODEL_REQUESTS", models.ALLOW_MODEL_REQUESTS)
+        mp.setattr(replay_export, "STARTUP_BUNDLE_PATH", startup_path)
         app = create_app(Settings(mode="replay", fixtures_dir=REAL_FIXTURES_DIR))
         with TestClient(app) as client:
             yield client

@@ -1,4 +1,4 @@
-"""FastAPI app: replay frames precomputed at startup, live frames from the poller's ring buffer.
+"""FastAPI app: precomputed replay frames and live frames from the poller's ring buffer.
 
 Request handlers never touch DuckDB; they only read immutable in-memory objects.
 """
@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic_ai.models import Model
 
+from app import replay_export
 from app.config import Settings, load_settings
 from app.copilot import CopilotService, LiveModeDisabledError, apply_startup_model_guard
 from app.db import SCHEMA_TABLES, DatabaseWorker, load_tables_from_parquet
@@ -82,11 +83,16 @@ class AppRuntime:
 def precompute_replay(runtime: AppRuntime) -> None:
     """Fill the immutable replay maps from fixtures; the temporary DuckDB is closed inside."""
     s = runtime.settings
-    recordings = load_replay_recordings(
-        s.fixtures_dir,
-        threads=s.duckdb_replay_threads,
-        memory_limit=s.duckdb_memory_limit,
-        async_threads=s.duckdb_async_threads,
+    bundle = replay_export.load_startup_bundle(s.fixtures_dir)
+    recordings = (
+        load_replay_recordings(
+            s.fixtures_dir,
+            threads=s.duckdb_replay_threads,
+            memory_limit=s.duckdb_memory_limit,
+            async_threads=s.duckdb_async_threads,
+        )
+        if bundle is None
+        else bundle
     )
     runtime.replay_db_closed = True
     manifests: dict[str, RecordingManifest] = {}
