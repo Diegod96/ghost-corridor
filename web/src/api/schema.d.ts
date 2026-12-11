@@ -250,6 +250,8 @@ export interface components {
              * @default false
              */
             linkage_ready: boolean;
+            /** @description Live poller and frame readiness. Null in replay mode. */
+            live?: components["schemas"]["LiveHealth"] | null;
             /** Mode */
             mode: string;
             /**
@@ -269,6 +271,36 @@ export interface components {
              * @default ok
              */
             status: string;
+        };
+        /** LiveHealth */
+        LiveHealth: {
+            /** Consecutive Failures */
+            consecutive_failures: number;
+            /** Frame Age S */
+            frame_age_s: number | null;
+            /** Frame As Of */
+            frame_as_of: number | null;
+            /**
+             * Frame Status
+             * @enum {string}
+             */
+            frame_status: "waiting" | "fresh" | "stale";
+            /** Last Attempt At */
+            last_attempt_at: number | null;
+            /** Last Success At */
+            last_success_at: number | null;
+            /**
+             * Poller Status
+             * @enum {string}
+             */
+            poller_status: "starting" | "healthy" | "stalled" | "failing" | "stopped";
+            /**
+             * Ready
+             * @description The poller is healthy and a fresh frame is available.
+             */
+            ready: boolean;
+            /** Stale After S */
+            stale_after_s: number;
         };
         /** ManifestTick */
         ManifestTick: {

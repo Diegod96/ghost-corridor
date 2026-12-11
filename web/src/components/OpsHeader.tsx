@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../api/schema";
-import { buildDegradationAlerts, formatFrameBadge } from "../lib/time";
+import { buildDegradationAlerts, buildLiveUpdateAlert, formatFrameBadge } from "../lib/time";
 
 type CorridorFrame = components["schemas"]["CorridorFrame"];
 type HealthResponse = components["schemas"]["HealthResponse"];
@@ -11,6 +11,7 @@ export interface OpsHeaderProps {
   isStaticDemo: boolean;
   frame: CorridorFrame | null;
   health: HealthResponse | null;
+  liveHealthUnavailable: boolean;
   corridors: StaticCorridorGeometry[];
   activeCorridor: string | null;
   shareUrl: string;
@@ -55,6 +56,7 @@ export function OpsHeader({
   isStaticDemo,
   frame,
   health,
+  liveHealthUnavailable,
   corridors,
   activeCorridor,
   shareUrl,
@@ -73,7 +75,10 @@ export function OpsHeader({
     [],
   );
 
-  const alerts = useMemo(() => buildDegradationAlerts(frame, health), [frame, health]);
+  const alerts = useMemo(() => {
+    const liveAlert = mode === "live" ? buildLiveUpdateAlert(frame, health, liveHealthUnavailable) : null;
+    return liveAlert ? [liveAlert] : buildDegradationAlerts(frame, mode === "live" ? health : null);
+  }, [mode, frame, health, liveHealthUnavailable]);
 
   const handleCopy = async () => {
     const ok = await copyText(shareUrl);
