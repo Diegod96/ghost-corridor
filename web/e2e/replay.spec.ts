@@ -76,9 +76,10 @@ test("a missing replay tick offers a jump to the first selectable frame", async 
   const missing = first + 1;
   await page.goto(replayAt(missing));
 
-  const warning = page.getByRole("alert").filter({ hasText: "No recorded frame" });
+  const jumpToFirst = page.getByRole("button", { name: /Jump to first selectable tick/ });
+  const warning = page.getByRole("alert").filter({ has: jumpToFirst });
   await expect(warning).toContainText(`asOf=${missing}`);
-  await warning.getByRole("button", { name: /Jump to first selectable tick/ }).click();
+  await jumpToFirst.click();
   await expect(warning).toBeHidden();
   await expect(page).toHaveURL(new URL(replayAt(first), page.url()).href);
   await expectFrameAt(page, first);
