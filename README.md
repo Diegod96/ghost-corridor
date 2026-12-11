@@ -81,6 +81,21 @@ make probe-feeds      # live SEPTA/Indego field-population report (network; not 
 make verify   # ruff, ty, pytest, OpenAPI/TS drift check, web typecheck + build
 ```
 
+### Browser regression tests
+
+After the local dependencies are installed, install Playwright's Chromium once and run the suite.
+
+```sh
+pnpm --dir web exec playwright install --only-shell chromium
+make verify-browser
+```
+
+On a fresh Linux machine, add `--with-deps` to the install command to include system libraries. The `verify` workflow runs both checks on pull requests to `develop` and `main`.
+
+Playwright builds both modes and starts its own loopback servers on ports `41773` and `41774`. Static replay uses the production exporter and checked-in Philadelphia recording. Live browser tests use scripted local API responses and a virtual clock for polling. The suite blocks public requests and forces Chromium's WebGL fallback so it can run without feeds, map tiles, a GPU, or provider credentials.
+
+To run one project, use `pnpm --dir web test:e2e --project static-replay` or replace `static-replay` with `live-ui`. Failure screenshots and traces are saved under `web/test-results/` and uploaded by CI. Open a trace with `pnpm exec playwright show-trace` from `web/`, passing the path to the trace ZIP.
+
 ## Deployment
 
 - **Static replay demo ($0/mo):** `make export-demo` builds `web/dist` with `VITE_STATIC_DEMO=true` and writes the replay JSON to `web/dist/demo`. `make deploy-demo` then ships it to Cloudflare Workers Static Assets with `cf`, with no `/api/*` backend. Live at [ghost-corridor-demo.clutch-court.workers.dev](https://ghost-corridor-demo.clutch-court.workers.dev).
