@@ -5,7 +5,6 @@ Request handlers never touch DuckDB; they only read immutable in-memory objects.
 
 import asyncio
 import contextlib
-import logging
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -22,11 +21,10 @@ from pydantic_ai.models import Model
 
 from app.config import Settings, load_settings
 from app.copilot import CopilotService, LiveModeDisabledError, apply_startup_model_guard
-from app.db import SCHEMA_TABLES, DatabaseWorker, load_tables_from_parquet
+from app.db import DatabaseWorker, load_tables_from_parquet
 from app.detector import CITYWIDE
-from app.feeds import decode_indego_station_info
-from app.gtfs_etl import build_static_payload, load_static_gtfs
-from app.poller import LIVE_TABLES, FrameRingBuffer, LivePoller, query_duckdb_memory_mb
+from app.gtfs_etl import STATIC_TABLES, build_static_payload
+from app.poller import FrameRingBuffer, LivePoller, query_duckdb_memory_mb
 from app.replay_export import load_replay_recordings, resolve_default_recording_id
 from app.schemas import (
     BriefRequest,
@@ -40,12 +38,9 @@ from app.schemas import (
     ShiftBrief,
     StaticPayload,
 )
+from app.static_refresh import StaticSnapshot, default_static_initializer, run_static_refresh
 from app.tick import FeedFetcher
 
-logger = logging.getLogger(__name__)
-
-STATIC_TABLES: tuple[str, ...] = tuple(t for t in SCHEMA_TABLES if t not in LIVE_TABLES)
-STATIC_GTFS_TIMEOUT_S = 30.0
 WEB_DIST = Path(__file__).resolve().parents[2] / "web" / "dist"
 
 StaticInitializer = Callable[[DatabaseWorker], Awaitable[None]]
@@ -64,7 +59,7 @@ class AppRuntime:
     replay_db_closed: bool = False
     default_recording_id: str = ""
     live_db: DatabaseWorker | None = None
-    static_payload: StaticPayload | None = None
+    live_static: StaticSnapshot | None = None
     live_duckdb_memory_mb: float | None = None
     poller: LivePoller | None = None
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
@@ -79,8 +74,8 @@ class AppRuntime:
 # ---------------------------------------------------------------- startup helpers
 
 
-def precompute_replay(runtime: AppRuntime) -> None:
-    """Fill the immutable replay maps from fixtures; the temporary DuckDB is closed inside."""
+def precompute_replay(runtime: AppRuntime) -> Path | None:
+    """Fill the replay maps and return the default recording's actual fixture directory."""
     s = runtime.settings
     recordings = load_replay_recordings(
         s.fixtures_dir,
@@ -93,6 +88,7 @@ def precompute_replay(runtime: AppRuntime) -> None:
     frames: dict[tuple[str, int], CorridorFrame] = {}
     by_id: dict[str, CorridorFrame] = {}
     statics: dict[str, StaticPayload] = {}
+    fixture_dirs: dict[str, Path] = {}
     last: dict[str, CorridorFrame] = {}
     for rec in recordings:
         rid = rec.manifest.recording_id
@@ -105,9 +101,10 @@ def precompute_replay(runtime: AppRuntime) -> None:
             for f in rec.frames
         ]
         manifests[rid] = rec.manifest.model_copy(
-            update={"static_url": "/api/static", "ticks": ticks}
+            update={"static_url": f"/api/replay/{rid}/static", "ticks": ticks}
         )
         statics[rid] = rec.static_payload
+        fixture_dirs[rid] = rec.fixture_dir
         for f in rec.frames:
             frames[(rid, f.as_of)] = f
             by_id[f.frame_id] = f
@@ -121,44 +118,11 @@ def precompute_replay(runtime: AppRuntime) -> None:
     runtime.default_recording_id = resolve_default_recording_id(
         sorted(manifests), s.default_recording_id
     )
+    return fixture_dirs.get(runtime.default_recording_id)
 
 
-async def _fetch_first(client: httpx.AsyncClient, urls: list[str]) -> bytes:
-    last_exc: Exception | None = None
-    for url in urls:
-        try:
-            resp = await client.get(url, timeout=STATIC_GTFS_TIMEOUT_S)
-            resp.raise_for_status()
-            return resp.content
-        except httpx.HTTPError as exc:
-            logger.warning("static fetch failed for %s: %s", url, exc)
-            last_exc = exc
-    raise RuntimeError("all static sources failed") from last_exc
-
-
-async def default_static_initializer(
-    db: DatabaseWorker, settings: Settings, client: httpx.AsyncClient
-) -> None:
-    """Live SEPTA GTFS + Indego station info; falls back to the committed default fixture."""
-    try:
-        gtfs = await _fetch_first(
-            client, [settings.septa_static_gtfs_url, settings.septa_static_gtfs_fallback_url]
-        )
-        stations = decode_indego_station_info(
-            await _fetch_first(client, [settings.indego_station_info_url])
-        )
-        await db.run(lambda con: load_static_gtfs(con, gtfs, stations))
-    except Exception:  # startup must survive a network outage
-        fixture = settings.fixtures_dir / settings.default_recording_id
-        if not (fixture / "manifest.json").is_file():
-            logger.exception("live static load failed and no fixture fallback at %s", fixture)
-            return
-        logger.exception("live static load failed; loading static tables from %s", fixture)
-        await db.run(lambda con: load_tables_from_parquet(con, fixture, STATIC_TABLES))
-
-
-def _static_and_memory(con: duckdb.DuckDBPyConnection) -> tuple[StaticPayload, float | None]:
-    return build_static_payload(con), query_duckdb_memory_mb(con)
+def _static_and_memory(con: duckdb.DuckDBPyConnection) -> tuple[StaticSnapshot, float | None]:
+    return StaticSnapshot.from_payload(build_static_payload(con)), query_duckdb_memory_mb(con)
 
 
 def _etag_matches(if_none_match: str | None, etag: str) -> bool:
@@ -199,25 +163,11 @@ def create_app(
         ring_buffer=FrameRingBuffer(cfg.live_ring_buffer_size),
     )
 
-    async def _refresh_static_payload(db: DatabaseWorker) -> None:
-        static, mem = await db.run(_static_and_memory)
-        runtime.static_payload, runtime.live_duckdb_memory_mb = static, mem
-
-    async def _bootstrap_live(db: DatabaseWorker, client: httpx.AsyncClient) -> None:
-        """Refresh live static tables after the port is bound, then start polling."""
-        try:
-            await default_static_initializer(db, cfg, client)
-            await _refresh_static_payload(db)
-        except Exception:
-            logger.exception("live static bootstrap failed; keeping fixture static tables")
-        if start_poller and runtime.poller is not None:
-            runtime.poller.start()
-
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
         apply_startup_model_guard(cfg)
-        await asyncio.to_thread(precompute_replay, runtime)
-        bootstrap: asyncio.Task[None] | None = None
+        fixture = await asyncio.to_thread(precompute_replay, runtime)
+        refresh_task: asyncio.Task[None] | None = None
         try:
             if cfg.mode == "live":
                 db = runtime.live_db = DatabaseWorker(
@@ -226,6 +176,7 @@ def create_app(
                     async_threads=cfg.duckdb_async_threads,
                 )
                 client = runtime.http_client = httpx.AsyncClient(follow_redirects=True)
+                mismatch = asyncio.Event()
                 runtime.poller = LivePoller(
                     db,
                     cfg,
@@ -233,31 +184,38 @@ def create_app(
                     client=client,
                     fetchers=fetchers,
                     clock=clock,
+                    on_schedule_mismatch=mismatch.set if static_initializer is None else None,
                 )
                 if static_initializer is not None:
                     await static_initializer(db)
-                    await _refresh_static_payload(db)
-                    if start_poller:
-                        runtime.poller.start()
-                else:
-                    # Seed from the bundled fixture so the port binds in seconds, not minutes.
-                    fixture = cfg.fixtures_dir / cfg.default_recording_id
-                    if (fixture / "manifest.json").is_file():
-                        await db.run(
-                            lambda con: load_tables_from_parquet(con, fixture, STATIC_TABLES)
+                elif fixture is not None:
+                    # Seed once at boot. Refresh failures retain whichever snapshot is serving.
+                    await db.run(lambda con: load_tables_from_parquet(con, fixture, STATIC_TABLES))
+                if static_initializer is not None or fixture is not None:
+                    runtime.live_static, runtime.live_duckdb_memory_mb = await db.run(
+                        _static_and_memory
+                    )
+                if start_poller:
+                    runtime.poller.start()
+                if static_initializer is None:
+
+                    async def refresh() -> None:
+                        runtime.live_static, runtime.live_duckdb_memory_mb = (
+                            await default_static_initializer(db, cfg, client)
                         )
-                        await _refresh_static_payload(db)
-                    bootstrap = asyncio.create_task(
-                        _bootstrap_live(db, client), name="live-bootstrap"
+
+                    refresh_task = asyncio.create_task(
+                        run_static_refresh(refresh, mismatch), name="live-static-refresh"
                     )
             yield
         finally:
-            if bootstrap is not None:
-                bootstrap.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await bootstrap
+            if refresh_task is not None:
+                refresh_task.cancel()
             if runtime.poller is not None:
                 await runtime.poller.stop()
+            if refresh_task is not None:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await refresh_task
             if runtime.live_db is not None:
                 runtime.live_db.close()
             if runtime.http_client is not None:
@@ -303,16 +261,24 @@ def create_app(
             ],
         )
 
-    @app.get("/api/static", responses={404: {"description": "No static payload loaded"}})
-    def static() -> StaticPayload:
-        payload = (
-            runtime.static_payload
-            if cfg.mode == "live"
-            else runtime.replay_static_payloads.get(runtime.default_recording_id)
-        )
-        if payload is None:
-            raise _code_error(404, "static_unavailable", "no static payload is loaded")
-        return payload
+    @app.get(
+        "/api/static",
+        response_model=StaticPayload,
+        responses={
+            304: {"description": "Not Modified"},
+            404: {"description": "No static payload loaded"},
+        },
+    )
+    def static(request: Request) -> StaticPayload | Response:
+        if cfg.mode == "live":
+            if snapshot := runtime.live_static:
+                headers = {"ETag": snapshot.etag, "Cache-Control": "no-cache"}
+                if _etag_matches(request.headers.get("if-none-match"), snapshot.etag):
+                    return Response(status_code=304, headers=headers)
+                return Response(snapshot.body, media_type="application/json", headers=headers)
+        elif payload := runtime.replay_static_payloads.get(runtime.default_recording_id):
+            return payload
+        raise _code_error(404, "static_unavailable", "no static payload is loaded")
 
     @app.get(
         "/api/state",
@@ -338,6 +304,15 @@ def create_app(
         if manifest is None:
             raise _code_error(404, "unknown_recording", f"unknown recording {recording_id!r}")
         return manifest
+
+    @app.get(
+        "/api/replay/{recording_id}/static", responses={404: {"description": "Unknown recording"}}
+    )
+    def replay_static(recording_id: str) -> StaticPayload:
+        payload = runtime.replay_static_payloads.get(recording_id)
+        if payload is None:
+            raise _code_error(404, "unknown_recording", f"unknown recording {recording_id!r}")
+        return payload
 
     @app.get(
         "/api/replay/{recording_id}/state",

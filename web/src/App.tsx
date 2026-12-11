@@ -8,6 +8,7 @@ import {
   fetchBrief,
   fetchHealth,
   fetchLiveState,
+  fetchLiveStaticPayload,
   fetchRecordingManifest,
   fetchRecordingsIndex,
   fetchReplayFrame,
@@ -105,7 +106,7 @@ export function App() {
   const [manifest, setManifest] = useState<RecordingManifest | null>(null);
   const [manifestError, setManifestError] = useState<LoadError | null>(null);
   const [manifestReload, setManifestReload] = useState(0);
-  const [staticPayload, setStaticPayload] = useState<StaticPayload | null>(null);
+  const [geometry, setGeometry] = useState<{ scope: string; payload: StaticPayload } | null>(null);
   const [staticError, setStaticError] = useState<LoadError | null>(null);
   const [frame, setFrame] = useState<CorridorFrame | null>(null);
   const [frameLoading, setFrameLoading] = useState(false);
@@ -159,6 +160,8 @@ export function App() {
 
   // Clear the pinned brief only when the mode or the resolved recording changes (never on scrub).
   const scopeKey = effectiveMode === "live" ? "live" : recordingId ? `replay:${recordingId}` : null;
+  const geometryScope = isReplay && search.recording && search.recording !== recordingId ? null : scopeKey;
+  const staticPayload = geometry?.scope === geometryScope ? geometry.payload : null;
   const lastScopeRef = useRef<string | null>(null);
   useEffect(() => {
     if (scopeKey === null || scopeKey === lastScopeRef.current) return;
@@ -196,25 +199,57 @@ export function App() {
     return () => ctrl.abort();
   }, [effectiveMode, search.recording, manifestReload]);
 
-  // --- Static geometry -----------------------------------------------------
+  // --- Replay geometry: scope it to the selected recording -----------------
   useEffect(() => {
-    if (effectiveMode === "replay" && !recordingId) return;
+    if (!isReplay || !geometryScope || !recordingId) return;
     const ctrl = new AbortController();
     setStaticError(null);
-    const request =
-      effectiveMode === "live"
-        ? fetchStaticPayload({ signal: ctrl.signal })
-        : fetchStaticPayload({ staticUrl, recordingId, signal: ctrl.signal });
-    request
+    fetchStaticPayload({ staticUrl, recordingId, signal: ctrl.signal })
       .then((payload) => {
-        if (!ctrl.signal.aborted) setStaticPayload(payload);
+        if (!ctrl.signal.aborted) setGeometry({ scope: geometryScope, payload });
       })
       .catch((err: unknown) => {
         if (isAbortError(err) || ctrl.signal.aborted) return;
         setStaticError(toLoadError(err));
       });
     return () => ctrl.abort();
-  }, [effectiveMode, recordingId, staticUrl]);
+  }, [isReplay, geometryScope, recordingId, staticUrl]);
+
+  // --- Live geometry: revalidate independently of the current frame ---------
+  useEffect(() => {
+    if (isReplay) return;
+    const ctrl = new AbortController();
+    let etag: string | null = null;
+    let loading = false;
+    let loaded = false;
+    setStaticError(null);
+
+    const poll = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const result = await fetchLiveStaticPayload({ etag, signal: ctrl.signal });
+        if (ctrl.signal.aborted) return;
+        etag = result.etag;
+        if (result.payload) {
+          setGeometry({ scope: "live", payload: result.payload });
+          setStaticError(null);
+          loaded = true;
+        }
+      } catch (err) {
+        if (!loaded && !isAbortError(err) && !ctrl.signal.aborted) setStaticError(toLoadError(err));
+      } finally {
+        loading = false;
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(() => void poll(), LIVE_POLL_MS);
+    return () => {
+      window.clearInterval(timer);
+      ctrl.abort();
+    };
+  }, [isReplay]);
 
   // --- Replay frame: one AbortController per scrub --------------------------
   const frameCtrlRef = useRef<AbortController | null>(null);

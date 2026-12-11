@@ -23,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 # Realtime tables pruned by received_at; polls and ticks have their own time columns.
 _RECEIVED_AT_TABLES = ("vehicle_positions", "trip_updates", "stop_time_updates", "station_status")
-LIVE_TABLES: tuple[str, ...] = ("ticks", "polls", *_RECEIVED_AT_TABLES)
 _POLL_FAILURE_THRESHOLD = 2
 
 
@@ -99,6 +98,7 @@ class LivePoller:
         fetchers: Mapping[FeedName, FeedFetcher] | None = None,
         clock: Callable[[], float] = time.time,
         config: DetectionConfig = DETECTION_CONFIG,
+        on_schedule_mismatch: Callable[[], None] | None = None,
     ) -> None:
         self.db = db
         self.settings = settings
@@ -111,6 +111,7 @@ class LivePoller:
         self.fetchers = fetchers
         self.clock = clock
         self.config = config
+        self.on_schedule_mismatch = on_schedule_mismatch
         self.last_duckdb_memory_mb: float | None = None
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
@@ -155,6 +156,11 @@ class LivePoller:
             self._last_progress_at = self.clock()
             self._last_success_at = int(self._last_progress_at)
             self._consecutive_failures = 0
+            if (
+                self.on_schedule_mismatch is not None
+                and frame.gate_status.get("static_match") == "schedule_mismatch"
+            ):
+                self.on_schedule_mismatch()
             return frame
 
     def health(self, frame: CorridorFrame | None) -> LiveHealth:

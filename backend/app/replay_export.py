@@ -33,6 +33,7 @@ class ReplayRecording:
     manifest: RecordingManifest
     static_payload: StaticPayload
     frames: tuple[CorridorFrame, ...]  # one per manifest tick, in manifest order
+    fixture_dir: Path
 
 
 def find_recording_dirs(fixtures_dir: Path) -> list[Path]:
@@ -64,7 +65,7 @@ def load_replay_recordings(
                 compute_frame(con, t.tick_closed_at, recording_id=manifest.recording_id)
                 for t in manifest.ticks
             )
-            recordings.append(ReplayRecording(manifest, static_payload, frames))
+            recordings.append(ReplayRecording(manifest, static_payload, frames, rec_dir))
     finally:
         con.close()
     return sorted(recordings, key=lambda r: r.manifest.recording_id)

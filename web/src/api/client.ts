@@ -212,17 +212,31 @@ export async function fetchStaticPayload(opts?: {
     if (!recordingId) throw new ApiError(400, "recording_required", "A recording id is required to load static geometry");
     url = `/demo/${enc(recordingId)}/static.json`;
   } else {
-    url = "/api/static";
+    url = recordingId ? `/api/replay/${enc(recordingId)}/static` : "/api/static";
   }
 
   try {
     return await fetchJson<StaticPayload>(url, { signal: opts?.signal });
   } catch (err) {
-    if (IS_STATIC_DEMO && recordingId && isNotFound(err)) {
+    if (recordingId && isNotFound(err) && (err.status === 404 || IS_STATIC_DEMO)) {
       throw new StaleRecordingError(recordingId, `Static geometry for recording "${recordingId}" is no longer available`);
     }
     throw err;
   }
+}
+
+export async function fetchLiveStaticPayload(opts: {
+  etag: string | null;
+  signal: AbortSignal;
+}): Promise<{ payload: StaticPayload | null; etag: string | null }> {
+  const headers = new Headers();
+  if (opts.etag) headers.set("If-None-Match", opts.etag);
+  const res = await doFetch("/api/static", { headers, signal: opts.signal, cache: "no-store" });
+
+  if (res.status === 304) {
+    return { payload: null, etag: res.headers.get("ETag") ?? opts.etag };
+  }
+  return { payload: await readJson<StaticPayload>(res), etag: res.headers.get("ETag") };
 }
 
 export function fetchReplayFrame(opts: {

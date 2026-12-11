@@ -37,7 +37,7 @@ def smoke_recording() -> ReplayRecording:
         load_tables_from_parquet(con, fixture)
         frame = compute_frame(con, AS_OF, recording_id=RECORDING_ID)
         static = build_static_payload(con)
-    return ReplayRecording(manifest, static, (frame,))
+    return ReplayRecording(manifest, static, (frame,), fixture)
 
 
 @pytest.fixture

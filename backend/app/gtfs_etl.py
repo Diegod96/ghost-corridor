@@ -35,7 +35,7 @@ GTFS_REQUIRED_FILES = (
 )
 PHILADELPHIA_BBOX = (-75.2803, 39.8670, -74.9558, 40.1380)
 
-_STATIC_TABLES = (
+STATIC_TABLES = (
     "routes",
     "stops",
     "calendar",
@@ -94,7 +94,7 @@ def _load_gtfs_tables(
     corridors: Sequence[CuratedCorridorDef],
     adjacency_radius_m: float,
 ) -> None:
-    for table in _STATIC_TABLES:
+    for table in STATIC_TABLES:
         con.execute(f"DELETE FROM {table}")
 
     con.execute(
@@ -214,7 +214,7 @@ def load_static_gtfs(
             con.execute("ROLLBACK")
             raise
     counts: dict[str, int] = {}
-    for table in _STATIC_TABLES:
+    for table in STATIC_TABLES:
         row = con.execute(f"SELECT count(*) FROM {table}").fetchone()
         counts[table] = row[0] if row else 0
     return counts

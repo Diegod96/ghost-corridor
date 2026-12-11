@@ -7,6 +7,7 @@ committed fixture, and one module-scoped group exercises the real fixtures/rush-
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -747,7 +748,8 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
         manifest = RecordingManifest.model_validate(
             client.get(f"/api/replay/{TINY_ID}/manifest").json()
         )
-        assert manifest.static_url == "/api/static"
+        assert manifest.static_url == f"/api/replay/{TINY_ID}/static"
+        assert client.get(manifest.static_url).json() == static.json()
         assert [t.tick_closed_at for t in manifest.ticks] == TINY_TICKS
         for tick, f in zip(manifest.ticks, tiny_frames, strict=True):
             assert tick.frame_id == f.frame_id
@@ -758,6 +760,7 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
 
         for url in (
             "/api/replay/nope/manifest",
+            "/api/replay/nope/static",
             "/api/replay/nope/state?asOf=1",
             f"/api/replay/{TINY_ID}/state?asOf=12345",
         ):
@@ -772,7 +775,7 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
 
 
 def test_live_startup_serves_before_static_bootstrap_finishes(
-    tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     started, cancelled = threading.Event(), threading.Event()
 
@@ -785,8 +788,10 @@ def test_live_startup_serves_before_static_bootstrap_finishes(
             raise
 
     monkeypatch.setattr(app_main, "default_static_initializer", pending_initializer)
-    settings = Settings(mode="live", fixtures_dir=tiny_fixtures, default_recording_id=TINY_ID)
-    app = create_app(settings, start_poller=False)
+    clock = Clock(LIVE_T0)
+    shutil.copytree(tiny_fixtures / TINY_ID, tmp_path / "different-directory-name")
+    settings = Settings(mode="live", fixtures_dir=tmp_path, default_recording_id="missing")
+    app = create_app(settings, fetchers=_failing_fetchers(clock), clock=clock)
     with TestClient(app) as client:
         assert started.wait(5)
         health = client.get("/api/health")
@@ -794,9 +799,38 @@ def test_live_startup_serves_before_static_bootstrap_finishes(
         assert health.json()["live"]["poller_status"] == "starting"
         assert health.json()["live"]["ready"] is False
         static = client.get("/api/static")
-        assert static.status_code == 200  # seeded from the fixture
+        assert static.status_code == 200  # seeded from the resolved default fixture
         assert StaticPayload.model_validate(static.json()).stops
+        deadline = time.monotonic() + 5
+        while (state := client.get("/api/state")).status_code == 404:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert state.json()["frame_id"] == f"live:{LIVE_T0}"
     assert cancelled.is_set()
+
+
+def test_live_server_serves_static_geometry_per_replay_recording(
+    tiny_fixtures: Path, tmp_path: Path
+):
+    shutil.copytree(tiny_fixtures / TINY_ID, tmp_path / TINY_ID)
+    other = tmp_path / "other"
+    with open_connection() as con:
+        load_tables_from_parquet(con, tmp_path / TINY_ID)
+        con.execute("UPDATE station_information SET name = 'Other recording station'")
+        export_tables_to_parquet(con, other)
+    manifest = RecordingManifest.model_validate_json(
+        (tmp_path / TINY_ID / "manifest.json").read_text()
+    ).model_copy(update={"recording_id": "other"})
+    (other / "manifest.json").write_text(manifest.model_dump_json())
+
+    app = _live_app(tmp_path, tiny_fixtures, Clock(LIVE_T0))
+    with TestClient(app) as client:
+        live = client.get("/api/static").json()
+        other_static_url = client.get("/api/replay/other/manifest").json()["static_url"]
+        other_payload = StaticPayload.model_validate(client.get(other_static_url).json())
+        assert client.get(f"/api/replay/{TINY_ID}/static").json() == live
+        assert {station.name for station in other_payload.stations} == {"Other recording station"}
+        assert all(station["name"] != "Other recording station" for station in live["stations"])
 
 
 def test_live_state_etag_and_304(empty_fixtures: Path, tiny_fixtures: Path):
@@ -1222,7 +1256,8 @@ def test_replay_api_matches_static_export(
     out, _ = exported
     rec = out / REAL_ID
     client = real_replay_client
-    assert canonical(client.get("/api/static").json()) == (rec / "static.json").read_text()
+    static_url = client.get(f"/api/replay/{REAL_ID}/manifest").json()["static_url"]
+    assert canonical(client.get(static_url).json()) == (rec / "static.json").read_text()
     manifest = RecordingManifest.model_validate_json((rec / "manifest.json").read_text())
     for tick in manifest.ticks:
         t = tick.tick_closed_at
