@@ -362,6 +362,17 @@
             "title": "Linkage Ready",
             "type": "boolean"
           },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LiveHealth"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live poller and frame readiness. Null in replay mode."
+          },
           "mode": {
             "title": "Mode",
             "type": "string"
@@ -398,6 +409,100 @@
           "duckdb_version"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "LiveHealth": {
+        "properties": {
+          "consecutive_failures": {
+            "title": "Consecutive Failures",
+            "type": "integer"
+          },
+          "frame_age_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame Age S"
+          },
+          "frame_as_of": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frame As Of"
+          },
+          "frame_status": {
+            "enum": [
+              "waiting",
+              "fresh",
+              "stale"
+            ],
+            "title": "Frame Status",
+            "type": "string"
+          },
+          "last_attempt_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Attempt At"
+          },
+          "last_success_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Success At"
+          },
+          "poller_status": {
+            "enum": [
+              "starting",
+              "healthy",
+              "stalled",
+              "failing",
+              "stopped"
+            ],
+            "title": "Poller Status",
+            "type": "string"
+          },
+          "ready": {
+            "description": "The poller is healthy and a fresh frame is available.",
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "stale_after_s": {
+            "title": "Stale After S",
+            "type": "number"
+          }
+        },
+        "required": [
+          "poller_status",
+          "frame_status",
+          "ready",
+          "frame_as_of",
+          "frame_age_s",
+          "stale_after_s",
+          "last_attempt_at",
+          "last_success_at",
+          "consecutive_failures"
+        ],
+        "title": "LiveHealth",
         "type": "object"
       },
       "ManifestTick": {

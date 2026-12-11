@@ -38,6 +38,18 @@ class FeedHealthStatus(BaseModel):
     error_code: str | None = None
 
 
+class LiveHealth(BaseModel):
+    poller_status: Literal["starting", "healthy", "stalled", "failing", "stopped"]
+    frame_status: Literal["waiting", "fresh", "stale"]
+    ready: bool = Field(description="The poller is healthy and a fresh frame is available.")
+    frame_as_of: int | None
+    frame_age_s: int | None
+    stale_after_s: float
+    last_attempt_at: int | None
+    last_success_at: int | None
+    consecutive_failures: int
+
+
 class HealthResponse(BaseModel):
     status: str = "ok"
     mode: str
@@ -49,6 +61,9 @@ class HealthResponse(BaseModel):
     core_ready: bool = False
     linkage_ready: bool = False
     ring_buffer_size: int = 0
+    live: LiveHealth | None = Field(
+        default=None, description="Live poller and frame readiness. Null in replay mode."
+    )
 
 
 class TickRecord(BaseModel):
