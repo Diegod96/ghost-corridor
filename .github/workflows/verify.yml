@@ -26,3 +26,11 @@ jobs:
       - run: uv sync --directory backend --locked
       - run: pnpm --dir web install --frozen-lockfile
       - run: make verify
+      - run: pnpm --dir web exec playwright install --with-deps --only-shell chromium
+      - id: browser_tests
+        run: make verify-browser
+      - uses: actions/upload-artifact@v7
+        if: failure() && steps.browser_tests.outcome == 'failure'
+        with:
+          name: browser-regression-results
+          path: web/test-results/

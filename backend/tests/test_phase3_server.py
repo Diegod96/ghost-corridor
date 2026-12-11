@@ -38,6 +38,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from app import main as app_main
+from app import poller as poller_module
 from app import replay_export
 from app.config import Settings
 from app.copilot import (
@@ -65,12 +66,13 @@ from app.schemas import (
     CorridorFrame,
     FeedName,
     HealthResponse,
+    LiveHealth,
     RecordingManifest,
     RecordingsIndex,
     ShiftBrief,
     StaticPayload,
 )
-from app.tick import FEED_ORDER, FeedFetcher
+from app.tick import FEED_ORDER, FeedFetcher, TickResult
 
 BACKEND = Path(__file__).resolve().parents[1]
 REAL_FIXTURES_DIR = BACKEND.parent / "fixtures"
@@ -769,6 +771,7 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
         health = HealthResponse.model_validate(client.get("/api/health").json())
         assert (health.mode, health.ring_buffer_size) == ("replay", 0)
         assert health.core_ready == tiny_frames[-1].core_ready
+        assert health.live is None
 
 
 def test_live_startup_serves_before_static_bootstrap_finishes(
@@ -791,7 +794,10 @@ def test_live_startup_serves_before_static_bootstrap_finishes(
     app = create_app(settings, fetchers=_failing_fetchers(clock), clock=clock)
     with TestClient(app) as client:
         assert started.wait(5)
-        assert client.get("/api/health").status_code == 200
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["live"]["poller_status"] == "starting"
+        assert health.json()["live"]["ready"] is False
         static = client.get("/api/static")
         assert static.status_code == 200  # seeded from the resolved default fixture
         assert StaticPayload.model_validate(static.json()).stops
@@ -854,6 +860,144 @@ def test_live_state_etag_and_304(empty_fixtures: Path, tiny_fixtures: Path):
             fresh = await client.get("/api/state", headers={"If-None-Match": etag})
             assert fresh.status_code == 200
             assert fresh.headers["etag"] == f'"{second.frame_id}"' != etag
+
+    asyncio.run(scenario())
+
+
+async def _live_health(client: httpx.AsyncClient) -> LiveHealth:
+    response = await client.get("/api/health")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    health = HealthResponse.model_validate(response.json())
+    assert health.status == "ok" and health.live is not None
+    return health.live
+
+
+def test_live_health_ages_between_ticks_and_recovers(
+    empty_fixtures: Path, tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = Clock(LIVE_T0)
+    app = _live_app(empty_fixtures, tiny_fixtures, clock, poll_interval_s=30, feed_timeout_s=5)
+    tick = poller_module.run_tick
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_tick(*args: Any, **kwargs: Any) -> TickResult:
+        entered.set()
+        await release.wait()
+        return await tick(*args, **kwargs)
+
+    async def scenario() -> None:
+        async with serving(app), client_for(app) as client:
+            initial = await _live_health(client)
+            assert (initial.poller_status, initial.frame_status, initial.ready) == (
+                "starting",
+                "waiting",
+                False,
+            )
+            assert initial.last_attempt_at is initial.last_success_at is initial.frame_age_s is None
+            assert initial.stale_after_s == 65
+            clock.t += 65
+            stalled = await _live_health(client)
+            assert (stalled.poller_status, stalled.frame_status, stalled.ready) == (
+                "stalled",
+                "waiting",
+                False,
+            )
+
+            first = await _tick(app, clock)
+            # A published frame can contain degraded upstream feeds while the poller is healthy.
+            assert all(feed.status == "degraded" for feed in first.feed_health.values())
+            clock.t = first.as_of + 64
+            fresh = await _live_health(client)
+            assert (fresh.poller_status, fresh.frame_status, fresh.ready) == (
+                "healthy",
+                "fresh",
+                True,
+            )
+            assert (
+                fresh.last_attempt_at == fresh.last_success_at == fresh.frame_as_of == first.as_of
+            )
+            assert fresh.frame_age_s == 64
+
+            poller = runtime_of(app).poller
+            assert poller is not None
+            monkeypatch.setattr(poller_module, "run_tick", delayed_tick)
+            pending = asyncio.create_task(poller.poll_once())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                clock.t += 1
+                stale = await _live_health(client)
+                assert (stale.poller_status, stale.frame_status, stale.ready) == (
+                    "stalled",
+                    "stale",
+                    False,
+                )
+                assert stale.frame_age_s == 65 and stale.last_attempt_at == clock.t - 1
+                cached_headers = {"If-None-Match": f'"{first.frame_id}"'}
+                assert (await client.get("/api/state", headers=cached_headers)).status_code == 304
+            finally:
+                release.set()
+                second = await pending
+            assert second is not None
+            recovered = await _live_health(client)
+            assert recovered.ready and recovered.frame_as_of == second.as_of
+            assert recovered.last_success_at == second.as_of and recovered.consecutive_failures == 0
+            state = await client.get("/api/state", headers=cached_headers)
+            assert state.status_code == 200 and state.json()["frame_id"] == second.frame_id
+
+            await poller.stop()
+            stopped = await _live_health(client)
+            assert (stopped.poller_status, stopped.frame_status, stopped.ready) == (
+                "stopped",
+                "fresh",
+                False,
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("has_frame", [False, True])
+def test_live_health_counts_poll_errors_until_publication(
+    empty_fixtures: Path, tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch, has_frame: bool
+):
+    clock = Clock(LIVE_T0)
+    app = _live_app(empty_fixtures, tiny_fixtures, clock)
+
+    def fail_detection(*_args: Any, **_kwargs: Any) -> CorridorFrame:
+        raise RuntimeError("test detector failure")
+
+    async def scenario() -> None:
+        async with serving(app), client_for(app) as client:
+            first = await _tick(app, clock) if has_frame else None
+            poller = runtime_of(app).poller
+            assert poller is not None
+            with monkeypatch.context() as patch:
+                patch.setattr(poller_module, "compute_frame", fail_detection)
+                for attempt in (1, 2):
+                    with pytest.raises(RuntimeError, match="test detector failure"):
+                        await poller.poll_once()
+                    health = await _live_health(client)
+                    assert health.consecutive_failures == attempt
+                    assert health.last_attempt_at == clock.t
+                    assert health.last_success_at == (first.as_of if first else None)
+                    if attempt == 1:
+                        assert health.poller_status == ("healthy" if has_frame else "starting")
+                    clock.t += 60
+
+            assert health.poller_status == "failing" and not health.ready
+            assert health.frame_status == ("fresh" if has_frame else "waiting")
+            state = await client.get("/api/state")
+            if first is None:
+                assert state.status_code == 404
+            else:
+                assert state.json()["frame_id"] == first.frame_id
+
+            frame = await poller.poll_once()
+            assert frame is not None
+            recovered = await _live_health(client)
+            assert recovered.poller_status == "healthy" and recovered.ready
+            assert recovered.consecutive_failures == 0 and recovered.last_success_at == frame.as_of
 
     asyncio.run(scenario())
 

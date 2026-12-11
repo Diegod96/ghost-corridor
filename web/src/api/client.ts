@@ -330,5 +330,5 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   if (IS_STATIC_DEMO) {
     return Promise.reject(new LiveModeDisabledError("Health endpoint unavailable in static replay demo"));
   }
-  return fetchJson<HealthResponse>("/api/health", { signal });
+  return fetchJson<HealthResponse>("/api/health", { signal, cache: "no-store" });
 }

@@ -16,13 +16,14 @@ import httpx
 from app.config import DETECTION_CONFIG, DetectionConfig, Settings
 from app.db import DatabaseWorker
 from app.detector import compute_frame
-from app.schemas import CorridorFrame, FeedName
+from app.schemas import CorridorFrame, FeedName, LiveHealth
 from app.tick import FeedFetcher, run_tick
 
 logger = logging.getLogger(__name__)
 
 # Realtime tables pruned by received_at; polls and ticks have their own time columns.
 _RECEIVED_AT_TABLES = ("vehicle_positions", "trip_updates", "stop_time_updates", "station_status")
+_POLL_FAILURE_THRESHOLD = 2
 
 
 class FrameRingBuffer:
@@ -115,36 +116,87 @@ class LivePoller:
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
+        self._last_progress_at = self.clock()
+        self._last_attempt_at: int | None = None
+        self._last_success_at: int | None = None
+        self._consecutive_failures = 0
 
     async def poll_once(self) -> CorridorFrame | None:
         """Run one tick and publish its frame; returns None if a tick is already running."""
         if self._lock.locked():
             return None
         async with self._lock:
-            tick = await run_tick(
-                self.db,
-                settings=self.settings,
-                client=self.client,
-                fetchers=self.fetchers,
-                clock=self.clock,
-            )
             retention = self.settings.live_history_retention_s
             config = self.config
+            self._last_attempt_at = int(self.clock())
+            try:
+                tick = await run_tick(
+                    self.db,
+                    settings=self.settings,
+                    client=self.client,
+                    fetchers=self.fetchers,
+                    clock=self.clock,
+                )
 
-            def _detect(con: duckdb.DuckDBPyConnection) -> tuple[CorridorFrame, float | None]:
-                frame = compute_frame(con, tick.tick_closed_at, recording_id="live", config=config)
-                prune_live_history(con, cutoff_epoch=tick.tick_closed_at - retention)
-                return frame, query_duckdb_memory_mb(con)
+                def _detect(con: duckdb.DuckDBPyConnection) -> tuple[CorridorFrame, float | None]:
+                    frame = compute_frame(
+                        con, tick.tick_closed_at, recording_id="live", config=config
+                    )
+                    prune_live_history(con, cutoff_epoch=tick.tick_closed_at - retention)
+                    return frame, query_duckdb_memory_mb(con)
 
-            frame, mem_mb = await self.db.run(_detect)
-            self.ring_buffer.push(frame)
+                frame, mem_mb = await self.db.run(_detect)
+                self.ring_buffer.push(frame)
+            except Exception:
+                self._consecutive_failures += 1
+                self._last_progress_at = self.clock()
+                raise
+
             self.last_duckdb_memory_mb = mem_mb
+            self._last_progress_at = self.clock()
+            self._last_success_at = int(self._last_progress_at)
+            self._consecutive_failures = 0
             if (
                 self.on_schedule_mismatch is not None
                 and frame.gate_status.get("static_match") == "schedule_mismatch"
             ):
                 self.on_schedule_mismatch()
             return frame
+
+    def health(self, frame: CorridorFrame | None) -> LiveHealth:
+        """Report progress and frame freshness from the event loop without waiting for a tick."""
+        now = self.clock()
+        # Allow a missed poll plus the next feed fetch budget before declaring a stall.
+        stale_after = 2 * self.settings.poll_interval_s + self.settings.feed_timeout_s
+        frame_age = max(0, int(now) - frame.as_of) if frame is not None else None
+        if self._stop.is_set() or (self._task is not None and self._task.done()):
+            poller_status = "stopped"
+        elif now - self._last_progress_at >= stale_after:
+            poller_status = "stalled"
+        elif self._consecutive_failures >= _POLL_FAILURE_THRESHOLD:
+            poller_status = "failing"
+        elif self._last_success_at is None:
+            poller_status = "starting"
+        else:
+            poller_status = "healthy"
+
+        if frame_age is None:
+            frame_status = "waiting"
+        elif frame_age >= stale_after:
+            frame_status = "stale"
+        else:
+            frame_status = "fresh"
+        return LiveHealth(
+            poller_status=poller_status,
+            frame_status=frame_status,
+            ready=poller_status == "healthy" and frame_status == "fresh",
+            frame_as_of=frame.as_of if frame is not None else None,
+            frame_age_s=frame_age,
+            stale_after_s=stale_after,
+            last_attempt_at=self._last_attempt_at,
+            last_success_at=self._last_success_at,
+            consecutive_failures=self._consecutive_failures,
+        )
 
     @property
     def running(self) -> bool:
@@ -154,6 +206,7 @@ class LivePoller:
         if self.running:
             return
         self._stop.clear()
+        self._last_progress_at = self.clock()
         self._task = asyncio.create_task(self._loop(), name="live-poller")
 
     async def stop(self) -> None:

@@ -37,6 +37,41 @@ export interface DegradationAlert {
   text: string;
 }
 
+export function buildLiveUpdateAlert(
+  frame: CorridorFrame | null,
+  health: HealthResponse | null,
+  healthUnavailable: boolean,
+): DegradationAlert | null {
+  const live = health?.live;
+  const lastFrame = frame ? ` Showing the last frame from ${formatEtWithZone(frame.as_of)}.` : "";
+  if (healthUnavailable) {
+    return { id: "live-updates", severity: "warning", text: `Live update status is unavailable.${lastFrame}` };
+  }
+  if (!live) return null;
+
+  const pollerWarning = {
+    starting: "",
+    healthy: "",
+    stalled: "Live updates have stalled.",
+    failing: "The live poller has failed repeatedly.",
+    stopped: "The live poller has stopped.",
+  }[live.poller_status];
+  // /state and /health may land on different ticks. Age the frame the viewer actually sees.
+  const isStale = frame && live.frame_as_of !== null && live.frame_age_s !== null && (
+    frame.as_of === live.frame_as_of
+      ? live.frame_status === "stale"
+      : live.frame_age_s + live.frame_as_of - frame.as_of >= live.stale_after_s
+  );
+  if (isStale) {
+    return {
+      id: "live-updates",
+      severity: "warning",
+      text: `Live data is stale.${pollerWarning ? ` ${pollerWarning}` : ""}${lastFrame}`,
+    };
+  }
+  return pollerWarning ? { id: "live-updates", severity: "warning", text: `${pollerWarning}${lastFrame}` } : null;
+}
+
 const SEPTA_FEEDS = ["vehicles", "trip_updates"] as const;
 const INDEGO_FEED = "station_status";
 

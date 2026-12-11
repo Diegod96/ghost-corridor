@@ -33,6 +33,7 @@ import type { AppSearch } from "./router";
 const route = getRouteApi("/");
 
 const LIVE_POLL_MS = 15_000;
+const LIVE_REQUEST_TIMEOUT_MS = 10_000;
 const PLAYBACK_STEP_MS = 1_500;
 const FALLBACK_CORRIDOR = "market-chestnut";
 
@@ -84,6 +85,7 @@ export function App() {
   const [frameLoading, setFrameLoading] = useState(false);
   const [frameError, setFrameError] = useState<FrameError | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [liveHealthUnavailable, setLiveHealthUnavailable] = useState(false);
   const [liveError, setLiveError] = useState<LiveError | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -124,6 +126,8 @@ export function App() {
     setFrameError(null);
     setFrameLoading(false);
     setLiveError(null);
+    setHealth(null);
+    setLiveHealthUnavailable(false);
     setIsPlaying(false);
   }, [effectiveMode]);
 
@@ -254,31 +258,19 @@ export function App() {
     };
   }, [effectiveMode, recordingId, activeAsOf, frameUrl]);
 
-  // --- Replay on a real server: health once, errors ignored -----------------
-  useEffect(() => {
-    if (IS_STATIC_DEMO || effectiveMode !== "replay") return;
-    const ctrl = new AbortController();
-    fetchHealth(ctrl.signal)
-      .then((h) => {
-        if (!ctrl.signal.aborted) setHealth(h);
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, [effectiveMode]);
-
   // --- Live: poll /api/state (ETag aware) + /api/health every 15s -----------
   useEffect(() => {
     if (IS_STATIC_DEMO || effectiveMode !== "live") return;
     let etag: string | null = null;
     let disposed = false;
-    const inflight = new Set<AbortController>();
+    let inflight: AbortController | null = null;
 
     const poll = () => {
-      const ctrl = new AbortController();
-      inflight.add(ctrl);
-      const done = () => inflight.delete(ctrl);
+      if (inflight) return;
+      const ctrl = (inflight = new AbortController());
+      const deadline = window.setTimeout(() => ctrl.abort(), LIVE_REQUEST_TIMEOUT_MS);
 
-      fetchLiveState({ etag, signal: ctrl.signal })
+      const stateRequest = fetchLiveState({ etag, signal: ctrl.signal })
         .then((result) => {
           if (disposed || ctrl.signal.aborted) return;
           etag = result.etag;
@@ -286,22 +278,30 @@ export function App() {
           if (!result.notModified) setFrame(result.frame);
         })
         .catch((err: unknown) => {
-          if (disposed || isAbortError(err) || ctrl.signal.aborted) return;
-          if (err instanceof ApiError && err.status === 404) {
+          if (disposed) return;
+          if (err instanceof ApiError && err.code === "no_live_frame") {
             etag = null;
             setFrame(null);
             setLiveError({ kind: "no-live-frame", message: errorMessage(err) });
           } else {
-            setLiveError({ kind: "error", message: errorMessage(err) });
+            setLiveError({ kind: "error", message: ctrl.signal.aborted ? "Request timed out" : errorMessage(err) });
           }
-        })
-        .finally(done);
+        });
 
-      fetchHealth(ctrl.signal)
+      const healthRequest = fetchHealth(ctrl.signal)
         .then((h) => {
-          if (!disposed && !ctrl.signal.aborted) setHealth(h);
+          if (disposed || ctrl.signal.aborted) return;
+          setHealth(h);
+          setLiveHealthUnavailable(false);
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!disposed) setLiveHealthUnavailable(true);
+        });
+
+      void Promise.allSettled([stateRequest, healthRequest]).then(() => {
+        window.clearTimeout(deadline);
+        inflight = null;
+      });
     };
 
     poll();
@@ -309,8 +309,7 @@ export function App() {
     return () => {
       disposed = true;
       window.clearInterval(timer);
-      inflight.forEach((c) => c.abort());
-      inflight.clear();
+      inflight?.abort();
     };
   }, [effectiveMode]);
 
@@ -518,6 +517,7 @@ export function App() {
         isStaticDemo={IS_STATIC_DEMO}
         frame={frame}
         health={isReplay ? null : health}
+        liveHealthUnavailable={liveHealthUnavailable}
         corridors={corridors}
         activeCorridor={activeCorridor}
         shareUrl={shareUrl}
