@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { getRouteApi } from "@tanstack/react-router";
 import {
   ApiError,
@@ -26,7 +26,7 @@ import { IncidentFeed } from "./components/IncidentFeed";
 import { OpsHeader } from "./components/OpsHeader";
 import { ReplayScrubber } from "./components/ReplayScrubber";
 import { formatEtWithZone } from "./lib/time";
-import { CorridorMap } from "./map/CorridorMap";
+import type { CorridorMapProps } from "./map/CorridorMap";
 import type { AppSearch } from "./router";
 
 const route = getRouteApi("/");
@@ -39,6 +39,33 @@ const FALLBACK_CORRIDOR = "market-chestnut";
 type LoadError = { kind: "stale-recording"; recordingId: string; message: string } | { kind: "error"; message: string };
 type FrameError = { kind: "not-found"; asOf: number; message: string } | { kind: "error"; message: string };
 type LiveError = { kind: "no-live-frame"; message: string } | { kind: "error"; message: string };
+
+function CorridorMapPane(props: CorridorMapProps) {
+  const [MapComponent, setMapComponent] = useState<ComponentType<CorridorMapProps> | "failed" | null>(null);
+
+  // Let the dashboard render and start fetching its data while MapLibre loads.
+  useEffect(() => {
+    let active = true;
+    void import("./map/CorridorMap").then(
+      ({ CorridorMap }) => {
+        if (active) setMapComponent(() => CorridorMap);
+      },
+      (error: unknown) => {
+        if (!active) return;
+        console.error("Could not load the corridor map", error);
+        setMapComponent("failed");
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (MapComponent === "failed") {
+    return <p className="map-message" role="alert">Could not load the corridor map. Reload the page to try again.</p>;
+  }
+  return MapComponent ? <MapComponent {...props} /> : <p className="map-message" role="status">Loading corridor map…</p>;
+}
 
 function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return `${err.message} (${err.code})`;
@@ -571,7 +598,7 @@ export function App() {
 
       <main className="app-main">
         <section className="app-map" aria-label="Corridor map">
-          <CorridorMap
+          <CorridorMapPane
             mode={effectiveMode}
             staticPayload={staticPayload}
             frame={frame}
