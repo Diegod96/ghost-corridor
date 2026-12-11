@@ -344,11 +344,28 @@ def test_provider_503_falls_back_to_template(frame: CorridorFrame):
 
 
 def test_timeout_falls_back_to_template(frame: CorridorFrame):
-    llm = ScriptedLLM(before=lambda: asyncio.sleep(0.5))
-    t0 = time.perf_counter()
-    brief = _live_brief(_service(llm, llm_timeout_s=0.05), frame, "girard")
-    assert time.perf_counter() - t0 < 0.4
-    _assert_template(brief, frame, "girard")
+    async def scenario() -> ShiftBrief:
+        model_cancelled = asyncio.Event()
+
+        async def wait_for_cancel() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                model_cancelled.set()
+                raise
+
+        llm = ScriptedLLM(before=wait_for_cancel)
+        svc = _service(llm, llm_timeout_s=0.05)
+        async with asyncio.timeout(5.0) as guard:
+            brief = await svc.generate_brief(
+                frame, "girard", request_mode="live", frame_origin="live"
+            )
+        assert not guard.expired()
+        assert model_cancelled.is_set()
+        assert llm.calls == 1
+        return brief
+
+    _assert_template(asyncio.run(scenario()), frame, "girard")
 
 
 @pytest.mark.parametrize("word", CAUSAL_WORDS)
