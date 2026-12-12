@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import type { RecordingsIndex, RecordingManifest, ShiftBrief } from "../src/api/client";
-import { expectFrameAt, freezeClock, marketGhost, readDemo, recording, replayAt, selectableTicks, test } from "./fixtures";
+import { expectCopiedLink, expectFrameAt, freezeClock, marketGhost, readDemo, recording, replayAt, selectableTicks, test } from "./fixtures";
 
 test("static entry loads the default export even when the URL asks for live", async ({ page }) => {
   const { default_recording_id: id } = await readDemo<RecordingsIndex>("index.json");
@@ -9,12 +9,12 @@ test("static entry loads the default export even when the URL asks for live", as
   await page.goto("/?mode=live");
 
   await expect(page).toHaveTitle(/GhostCorridor.*Philadelphia/);
-  await expect(page.getByRole("heading", { name: "GhostCorridor · PHL" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "GhostCorridor" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Live", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Replay", exact: true })).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByText(manifest.label, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Switch recording, Seeded demo/ })).toBeVisible();
   await expectFrameAt(page, manifest.first_selectable_as_of);
-  await expect(page.getByRole("textbox", { name: "Shareable link" })).toHaveValue(
+  await expectCopiedLink(page,
     new URL(`/?mode=replay&recording=${id}&asOf=${manifest.first_selectable_as_of}`, page.url()).href,
   );
 });
@@ -23,9 +23,9 @@ test("the observed evening replay opens on its own first selectable frame", asyn
   const id = "observed-phl-2026-12-11-pm";
   const manifest = await readDemo<RecordingManifest>(`${id}/manifest.json`);
   await page.goto(`/?mode=replay&recording=${id}`);
-  await expect(page.getByText(manifest.label, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Switch recording, Observed recording/ })).toBeVisible();
   await expectFrameAt(page, manifest.first_selectable_as_of);
-  await expect(page.getByRole("textbox", { name: "Shareable link" })).toHaveValue(
+  await expectCopiedLink(page,
     new URL(`/?mode=replay&recording=${id}&asOf=${manifest.first_selectable_as_of}`, page.url()).href,
   );
 });
@@ -42,10 +42,10 @@ test("incident deep link survives reload and keeps the WebGL fallback and feed i
   const filter = page.getByRole("combobox", { name: "Filter by corridor" });
   const fallback = page.getByRole("region", { name: "Corridor map fallback" });
   const feed = page.getByRole("region", { name: "Incident feed" });
-  const incident = feed.getByRole("button", { name: selected, exact: true });
-  const mapIncident = fallback.getByRole("button", { name: selected, exact: true });
+  const incident = feed.getByRole("button", { name: /Suspected ghost bus/ });
+  const mapIncident = fallback.getByRole("button", { name: selected });
 
-  await expect(page.getByText("08:42 ET · Frame #0842", { exact: true })).toBeVisible();
+  await expectFrameAt(page, asOf);
   await expect(filter).toHaveValue(corridor);
   await expect(fallback.getByRole("heading", { name: "Corridor coverage" })).toBeVisible();
   await expect(fallback.getByRole("listitem").filter({ hasText: /Market.*Chestnut.*routes 21/ })).toHaveAttribute(
@@ -53,7 +53,7 @@ test("incident deep link survives reload and keeps the WebGL fallback and feed i
   );
   await expect(incident).toHaveAttribute("aria-pressed", "true");
   await expect(mapIncident).toHaveAttribute("aria-pressed", "true");
-  await expect(page.getByRole("textbox", { name: "Shareable link" })).toHaveValue(page.url());
+  await expectCopiedLink(page, page.url());
 
   await page.reload();
   await expect(incident).toHaveAttribute("aria-pressed", "true");
@@ -77,7 +77,7 @@ test("stale recording links require an explicit return to the default", async ({
 
   await page.getByRole("button", { name: "Load default recording" }).click();
   await expect(stale).toBeHidden();
-  await expect(page.getByText(manifest.label, { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /Switch recording, Seeded demo/ })).toBeVisible();
   await expectFrameAt(page, manifest.first_selectable_as_of);
 });
 
@@ -152,13 +152,16 @@ test("a replay brief stays pinned through scrubbing until explicitly refreshed",
   const nextTick = page.getByRole("button", { name: "Next tick" });
   await nextTick.click();
   await expectFrameAt(page, next);
-  const pinned = copilot.getByRole("status").filter({ hasText: "Pinned to earlier/other frame" });
+  const pinned = copilot.getByRole("status").filter({ hasText: "This brief is pinned to" });
   await expect(pinned).toBeVisible();
   await expect(copilot.getByText(originalBrief.frame_id, { exact: true })).toBeVisible();
 
   await copilot.getByRole("group", { name: "Cited evidence" }).getByRole("button", { name: selected }).click();
   await expect(page).toHaveURL(new URL(replayAt(asOf, corridor, selected), page.url()).href);
   await expectFrameAt(page, asOf);
+  const cited = page.getByRole("region", { name: "Incident feed" }).getByRole("button", { name: selected });
+  await expect(cited).toHaveAttribute("aria-pressed", "true");
+  await copilot.getByRole("button", { name: /View pinned brief/ }).click();
   await expect(pinned).toBeHidden();
 
   await nextTick.click();
@@ -167,4 +170,101 @@ test("a replay brief stays pinned through scrubbing until explicitly refreshed",
   await expect(copilot.getByText(originalBrief.frame_id, { exact: true })).toBeHidden();
   await expect(pinned).toBeHidden();
   await expectFrameAt(page, next);
+});
+
+test("the recording picker resets playback, selection and brief without losing browser history", async ({ page }) => {
+  await page.goto(replayAt(marketGhost.asOf, marketGhost.corridor, marketGhost.selected));
+  await page.getByRole("button", { name: "Open handoff brief" }).click();
+  await expect(page.getByRole("group", { name: "Cited evidence" })).toBeVisible();
+  const picker = page.getByRole("button", { name: /Switch recording/ });
+  await picker.press("Enter");
+  const observed = page.getByRole("button", { name: /^Observed recording/ });
+  await expect(observed).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(observed).toBeHidden();
+  await picker.click();
+  await observed.click();
+  const id = "observed-phl-2026-12-11-pm";
+  const [first] = await selectableTicks(id);
+  await expectFrameAt(page, first.tick_closed_at);
+  await expect(page).toHaveURL(new URL(`/?mode=replay&recording=${id}`, page.url()).href);
+  await expect(page.getByRole("button", { name: /View pinned brief/ })).toHaveCount(0);
+  await expect(page.getByRole("combobox", { name: "Filter by corridor" })).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Open handoff brief" })).toBeInViewport();
+  const type = page.getByRole("combobox", { name: "Filter by incident type" });
+  await type.selectOption("canceled");
+  const feed = page.getByRole("region", { name: "Incident feed" });
+  await expect(feed.getByRole("button", { name: /Canceled trip/ }).first()).toBeVisible();
+  await expect(feed.getByRole("button", { name: /Suspected ghost/ })).toHaveCount(0);
+  await page.goBack();
+  await expectFrameAt(page, marketGhost.asOf);
+  await expect(type).toHaveValue("");
+  await expect(feed.getByRole("button", { name: marketGhost.selected })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("mobile keeps replay, incidents and the pinned brief reachable in both themes", async ({ page }) => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/");
+    const picker = page.getByRole("button", { name: /Switch recording/ });
+    await picker.click();
+    await page.getByRole("button", { name: /^Observed recording/ }).click();
+    await expect(picker).toHaveAccessibleName(/Observed recording/);
+    const feed = page.getByRole("region", { name: "Incident feed" });
+    const first = feed.getByRole("button").first();
+    await expect(first).toBeInViewport();
+    await first.press("Space");
+    await expect(first).toHaveAttribute("aria-pressed", "true");
+    const open = page.getByRole("button", { name: "Open handoff brief" });
+    await expect(open).toBeInViewport({ ratio: 1 });
+    await open.click();
+    await expect(page.getByRole("slider", { name: "Replay position" })).toBeInViewport({ ratio: 1 });
+    await page.getByRole("group", { name: "Cited evidence" }).getByRole("button").first().click();
+    await expect(feed.getByRole("button", { pressed: true })).toBeInViewport();
+    await expect(page.getByRole("button", { name: /View pinned brief/ })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  }
+});
+
+test("a pinned citation reveals its corridor and restores keyboard focus across filters", async ({ page }) => {
+  const { asOf, corridor, selected } = marketGhost;
+  await page.goto(replayAt(asOf, "broad"));
+  await page.getByRole("combobox", { name: "Brief corridor" }).selectOption(corridor);
+  await page.getByRole("button", { name: "Open handoff brief" }).click();
+  const citations = page.getByRole("group", { name: "Cited evidence" });
+  await expect(citations).toBeVisible();
+  await page.getByRole("button", { name: "Jump to end" }).click();
+  await expect(page.getByRole("button", { name: "Jump to pinned frame" })).toBeVisible();
+  await citations.getByRole("button", { name: selected }).press("Enter");
+  await expect(page.getByRole("combobox", { name: "Filter by corridor" })).toHaveValue("");
+  await expectFrameAt(page, asOf);
+  await expect(page.getByRole("region", { name: "Incident feed" }).getByRole("button", { name: selected })).toBeFocused();
+  await expect(page).toHaveURL(new URL(replayAt(asOf, undefined, selected), page.url()).href);
+});
+
+test("a catalog failure leaves a shared recording usable and offers a retry", async ({ page }) => {
+  const { asOf, corridor, selected } = marketGhost;
+  await page.route("**/demo/index.json", (route) => route.fulfill({ status: 503 }), { times: 1 });
+  await page.goto(replayAt(asOf, corridor, selected));
+  await page.getByRole("button", { name: /Switch recording/ }).click();
+  const retry = page.getByRole("button", { name: /Could not load recordings/ });
+  await expect(retry).toBeVisible();
+  await expectFrameAt(page, asOf);
+  await retry.click();
+  await page.getByRole("button", { name: /^Seeded demo/ }).click();
+  await expect(page).toHaveURL(new URL(replayAt(asOf, corridor, selected), page.url()).href);
+});
+
+test("keyboard users can bypass the map and a long feed to reach the brief", async ({ page }) => {
+  await page.goto("/?mode=replay&recording=observed-phl-2026-12-11-pm");
+  await expect(page.getByRole("button", { name: "Open handoff brief" })).toBeEnabled();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Skip to incidents" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("combobox", { name: "Brief corridor" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("group", { name: "Cited evidence" })).toBeVisible();
 });

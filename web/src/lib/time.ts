@@ -25,10 +25,10 @@ export function formatEtWithZone(epochSec: number): string {
   return `${formatEtTime(epochSec)} ET`;
 }
 
-/** "HH:MM ET · Frame #HHMM". */
-export function formatFrameBadge(epochSec: number): string {
-  const hhmm = formatEtTime(epochSec);
-  return `${hhmm} ET · Frame #${hhmm.replace(":", "")}`;
+export function formatEtDate(epochSec: number): string {
+  return new Date(epochSec * 1000).toLocaleDateString("en-US", {
+    timeZone: ET_ZONE, month: "short", day: "numeric", year: "numeric",
+  });
 }
 
 export interface DegradationAlert {
@@ -159,17 +159,17 @@ export interface EvidenceKindMeta {
 }
 
 export const EVIDENCE_KIND_META: Record<EvidenceKind, EvidenceKindMeta> = {
-  suspected_ghost: { label: "Expected here · Suspected ghost", category: "ghost" },
+  suspected_ghost: { label: "Suspected ghost bus", category: "ghost" },
   prediction_available_gps_missing: {
-    label: "Expected here · Prediction only (GPS missing)",
+    label: "Prediction only (GPS missing)",
     category: "ghost",
   },
-  canceled: { label: "Announced canceled", category: "canceled" },
+  canceled: { label: "Canceled trip", category: "canceled" },
   late_block_start: { label: "Late block start", category: "delay" },
-  late: { label: "Late (>10m)", category: "delay" },
+  late: { label: "Over 10 min late", category: "delay" },
   stalled: { label: "Stalled vehicle", category: "delay" },
   bunching: { label: "Headway bunching", category: "delay" },
-  dock_starvation: { label: "Indego dock starvation", category: "dock" },
-  dock_overflow: { label: "Indego dock overflow", category: "dock" },
-  coincident_pressure: { label: "Coincident pressure", category: "linkage" },
+  dock_starvation: { label: "Low bikes", category: "dock" },
+  dock_overflow: { label: "Low open docks", category: "dock" },
+  coincident_pressure: { label: "Service gap and dock pressure", category: "linkage" },
 };

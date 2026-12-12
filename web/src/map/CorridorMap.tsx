@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
+import { Icon } from "../components/Icon";
+import { EVIDENCE_KIND_META } from "../lib/time";
+import { corridorColor } from "./colors";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GPUInitializationError, Map as MapLibreMap, Marker, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { AppMode, CorridorFrame, EvidenceRecord, StaticPayload } from "../api/client";
 import {
-  CANCELED_KINDS,
-  EVIDENCE_CIRCLE_LAYER,
-  EVIDENCE_COLORS,
-  EVIDENCE_LABELS,
-  EXPECTED_KINDS,
-  PRESSURE_COLORS,
   attachOverlayLayers,
   corridorBounds,
-  corridorColor,
   createBareStyle,
   filterEvidence,
   resolveEvidenceCoords,
@@ -42,8 +39,6 @@ const OPENFREEMAP_STYLES: Record<MapTheme, string> = {
 };
 const DEFAULT_LIVE_TIMEOUT_MS = 4000;
 const PHILLY_CENTER: [number, number] = [-75.1652, 39.9526];
-const RING_COLORS: Record<MapTheme, string> = { dark: "#facc15", light: "#1d4ed8" };
-
 type LngLat = [number, number];
 type Bbox = [number, number, number, number];
 
@@ -95,203 +90,6 @@ function validBbox(bbox: number[] | undefined): Bbox | null {
 }
 
 // ---------------------------------------------------------------------------
-// HTML marker DOM (built with createElement/textContent only; no innerHTML)
-// ---------------------------------------------------------------------------
-
-type MarkerVariant = "expected" | "canceled";
-
-interface MarkerEntry {
-  marker: Marker;
-  el: HTMLButtonElement;
-  ring: HTMLSpanElement;
-  pill: HTMLSpanElement;
-  chip: HTMLSpanElement;
-  variant: MarkerVariant;
-  hovered: boolean;
-  selected: boolean;
-}
-
-function setStyles(el: HTMLElement, styles: Partial<CSSStyleDeclaration>) {
-  Object.assign(el.style, styles);
-}
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function chipText(ev: EvidenceRecord): string {
-  return [ev.route_id ? `Route ${ev.route_id}` : null, ev.evidence_id].filter(Boolean).join(" · ");
-}
-
-function createMarkerEntry(variant: MarkerVariant, onClick: (id: string) => void): MarkerEntry {
-  const button = el("button", `gc-marker gc-marker--${variant}`);
-  button.type = "button";
-  setStyles(button, {
-    display: "flex",
-    flexDirection: "column",
-    alignItems: "center",
-    gap: "2px",
-    padding: "0",
-    border: "0",
-    background: "none",
-    cursor: "pointer",
-    font: "600 10px/1.2 system-ui, sans-serif",
-  });
-
-  const ring = el("span", "gc-marker__ring");
-  setStyles(ring, { position: "relative", width: "18px", height: "18px", borderRadius: "50%", boxSizing: "border-box" });
-  if (variant === "canceled") {
-    for (const angle of [45, -45]) {
-      const strike = el("span", "gc-marker__strike");
-      setStyles(strike, {
-        position: "absolute",
-        left: "6px",
-        top: "-1px",
-        width: "2px",
-        height: "16px",
-        background: EVIDENCE_COLORS.canceled,
-        transform: `rotate(${angle}deg)`,
-      });
-      ring.append(strike);
-    }
-  }
-
-  const pill = el("span", "gc-marker__pill", variant === "expected" ? "Expected here" : "Announced canceled");
-  setStyles(pill, {
-    padding: "1px 6px",
-    borderRadius: "999px",
-    whiteSpace: "nowrap",
-    background: "var(--bg, #ffffff)",
-    color: "var(--fg, #1a1d23)",
-  });
-
-  const chip = el("span", "gc-marker__chip");
-  setStyles(chip, {
-    display: "none",
-    padding: "1px 6px",
-    borderRadius: "4px",
-    whiteSpace: "nowrap",
-    fontWeight: "500",
-    background: "var(--fg, #1a1d23)",
-    color: "var(--bg, #ffffff)",
-  });
-
-  button.append(ring, pill, chip);
-
-  const entry: MarkerEntry = {
-    // anchor "top" + offset puts the ring's centre (not the label stack's) on the coordinate.
-    marker: new Marker({ element: button, anchor: "top", offset: [0, -9] }),
-    el: button,
-    ring,
-    pill,
-    chip,
-    variant,
-    hovered: false,
-    selected: false,
-  };
-  button.addEventListener("click", (e) => {
-    e.stopPropagation();
-    const id = button.dataset.evidenceId;
-    if (id) onClick(id);
-  });
-  button.addEventListener("mouseenter", () => {
-    entry.hovered = true;
-    entry.chip.style.display = "inline-block";
-  });
-  button.addEventListener("mouseleave", () => {
-    entry.hovered = false;
-    entry.chip.style.display = entry.selected ? "inline-block" : "none";
-  });
-  return entry;
-}
-
-function paintMarkerEntry(entry: MarkerEntry, ev: EvidenceRecord, selected: boolean, theme: MapTheme) {
-  const { el: button, ring, pill, chip, variant } = entry;
-  const label = EVIDENCE_LABELS[ev.kind];
-  const color = variant === "canceled" ? EVIDENCE_COLORS.canceled : corridorColor(ev.corridor_id);
-
-  entry.selected = selected;
-  button.dataset.evidenceId = ev.evidence_id;
-  button.dataset.kind = ev.kind;
-  button.setAttribute("aria-pressed", String(selected));
-  button.setAttribute("aria-label", `${ev.evidence_id}: ${label}. ${ev.summary}`);
-  button.title = `${ev.evidence_id} · ${label}`;
-  button.style.zIndex = selected ? "3" : "1";
-
-  setStyles(ring, {
-    border: variant === "expected" ? `2px dashed ${color}` : `2px solid ${color}`,
-    background: variant === "expected" ? "transparent" : "var(--bg, #ffffff)",
-    boxShadow: selected ? `0 0 0 3px ${RING_COLORS[theme]}` : "none",
-  });
-  setStyles(pill, {
-    border: variant === "expected" ? `1px dashed ${color}` : `1px solid ${color}`,
-    textDecoration: "none",
-    color: variant === "canceled" ? color : "var(--fg, #1a1d23)",
-  });
-  chip.textContent = chipText(ev);
-  chip.style.display = selected || entry.hovered ? "inline-block" : "none";
-}
-
-function createCallout(ev: EvidenceRecord, theme: MapTheme, onClose: () => void): HTMLDivElement {
-  const box = el("div", "gc-callout");
-  box.setAttribute("role", "group");
-  box.setAttribute("aria-label", `Selected incident ${ev.evidence_id}`);
-  box.dataset.evidenceId = ev.evidence_id;
-  setStyles(box, {
-    maxWidth: "240px",
-    padding: "6px 8px",
-    borderRadius: "6px",
-    border: `2px solid ${RING_COLORS[theme]}`,
-    background: "var(--bg, #ffffff)",
-    color: "var(--fg, #1a1d23)",
-    boxShadow: "0 4px 14px rgba(0,0,0,0.25)",
-    font: "12px/1.35 system-ui, sans-serif",
-  });
-
-  const header = el("div", "gc-callout__header");
-  setStyles(header, { display: "flex", alignItems: "center", gap: "6px" });
-  const id = el("strong", "gc-callout__id", ev.evidence_id);
-  const badge = el("span", "gc-callout__badge", EVIDENCE_LABELS[ev.kind]);
-  setStyles(badge, {
-    padding: "0 6px",
-    borderRadius: "999px",
-    border: `1px ${EXPECTED_KINDS.has(ev.kind) ? "dashed" : "solid"} ${EVIDENCE_COLORS[ev.kind]}`,
-    fontSize: "11px",
-  });
-  const close = el("button", "gc-callout__close", "×");
-  close.type = "button";
-  close.setAttribute("aria-label", `Clear selection ${ev.evidence_id}`);
-  setStyles(close, {
-    marginLeft: "auto",
-    border: "0",
-    background: "none",
-    color: "inherit",
-    cursor: "pointer",
-    fontSize: "16px",
-    lineHeight: "1",
-    padding: "0 2px",
-  });
-  close.addEventListener("click", (e) => {
-    e.stopPropagation();
-    onClose();
-  });
-  header.append(id, badge, close);
-
-  const summary = el("p", "gc-callout__summary", ev.summary);
-  setStyles(summary, { margin: "4px 0 0" });
-  box.append(header, summary);
-  if (ev.route_id) {
-    const route = el("div", "gc-callout__route", `Route ${ev.route_id}`);
-    setStyles(route, { marginTop: "2px", opacity: "0.75" });
-    box.append(route);
-  }
-  return box;
-}
-
-// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -321,10 +119,6 @@ export function CorridorMap({
   const generationRef = useRef(0);
   const pendingLiveRef = useRef<number | null>(null);
   const timerRef = useRef<number | null>(null);
-  const markersRef = useRef(new Map<string, MarkerEntry>());
-  const calloutRef = useRef<{ marker: Marker; key: string } | null>(null);
-  const fittedRef = useRef(false);
-
   const setBasemap = useCallback((next: BasemapStatus) => {
     basemapRef.current = next;
     setBasemapState(next);
@@ -332,7 +126,7 @@ export function CorridorMap({
 
   const overlayOpts = () => {
     const p = latest.current;
-    return { activeCorridor: p.corridor, frame: p.frame, selectedId: p.selectedId };
+    return { activeCorridor: p.corridor, frame: p.frame };
   };
 
   const clearTimer = () => {
@@ -382,13 +176,6 @@ export function CorridorMap({
     [fallBackToBare, setBasemap],
   );
 
-  const clearMarkers = () => {
-    for (const entry of markersRef.current.values()) entry.marker.remove();
-    markersRef.current.clear();
-    calloutRef.current?.marker.remove();
-    calloutRef.current = null;
-  };
-
   // Create the map once; data/selection/mode changes update it in place.
   useEffect(() => {
     const container = containerRef.current;
@@ -399,7 +186,7 @@ export function CorridorMap({
     }
 
     const p = latest.current;
-    const bbox = validBbox(p.staticPayload?.bbox);
+
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
@@ -408,20 +195,18 @@ export function CorridorMap({
           p.mode === "live"
             ? OPENFREEMAP_STYLES[p.theme]
             : createBareStyle(p.staticPayload, p.theme, overlayOpts()),
-        ...(bbox ? { bounds: bbox, fitBoundsOptions: { padding: 32 } } : { center: PHILLY_CENTER, zoom: 12 }),
+        center: PHILLY_CENTER, zoom: 12,
       });
     } catch (err) {
       console.warn("MapLibre could not start", err);
       setStatus("webgl-unavailable");
       return;
     }
-    fittedRef.current = !!bbox;
     mapRef.current = map;
 
     const teardown = () => {
       clearTimer();
       pendingLiveRef.current = null;
-      clearMarkers();
       if (mapRef.current === map) {
         mapRef.current = null;
         appliedKeyRef.current = null;
@@ -455,17 +240,6 @@ export function CorridorMap({
       if (pending !== null) fallBackToBare(map, pending);
     });
 
-    map.on("click", EVIDENCE_CIRCLE_LAYER, (e) => {
-      const id: unknown = e.features?.[0]?.properties?.evidence_id;
-      if (typeof id === "string") latest.current.onSelectEvidence(id);
-    });
-    map.on("mouseenter", EVIDENCE_CIRCLE_LAYER, () => {
-      map.getCanvas().style.cursor = "pointer";
-    });
-    map.on("mouseleave", EVIDENCE_CIRCLE_LAYER, () => {
-      map.getCanvas().style.cursor = "";
-    });
-
     applyBasemap(map, p.mode, p.theme, true);
     return teardown;
     // Created once on purpose: later prop changes go through the effects below.
@@ -483,106 +257,55 @@ export function CorridorMap({
     const map = mapRef.current;
     if (!map) return;
     try {
-      updateOverlayData(map, staticPayload, { activeCorridor: corridor, frame, selectedId });
+      updateOverlayData(map, staticPayload, { activeCorridor: corridor, frame });
     } catch (err) {
       console.warn("Corridor map data update skipped", err);
     }
-  }, [staticPayload, frame, corridor, selectedId]);
+  }, [staticPayload, frame, corridor]);
 
   const visibleEvidence = useMemo(() => filterEvidence(frame?.evidence, corridor), [frame, corridor]);
 
-  // HTML markers for "Expected here" / "Announced canceled", plus the selected callout.
+  const bounds = useMemo(() => corridorBounds(staticPayload, corridor) ?? validBbox(staticPayload?.bbox), [staticPayload, corridor]);
+  const fit = useCallback((animate: boolean) => {
+    const map = mapRef.current;
+    if (!map || !bounds || !map.getContainer().clientHeight) return;
+    const small = map.getContainer().clientHeight < 400 || map.getContainer().clientWidth < 500;
+    const padding = small
+      ? { top: 95, bottom: 34, left: 32, right: 50 }
+      : { top: 98, bottom: 106, left: 86, right: 86 };
+    map.fitBounds(bounds, { padding, maxZoom: 15, duration: animate && !prefersReducedMotion() ? 450 : 0 });
+  }, [bounds]);
+
+  // A recording also contains stations far beyond the four monitored bus lines.
+  // Fit the lines, then follow an explicit selection even when it is outside them.
+  const chosen = visibleEvidence.find((ev) => ev.evidence_id === selectedId);
+  const selectedCoords = chosen ? resolveEvidenceCoords(chosen, staticPayload) : null;
+  const focusKey = selectedCoords ? selectedId : null;
+  const previousFit = useRef<typeof fit | null>(null);
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || status === "webgl-unavailable") return;
-    const onClick = (id: string) => latest.current.onSelectEvidence(id);
-
-    const seen = new Set<string>();
-    for (const ev of visibleEvidence) {
-      const variant: MarkerVariant | null = EXPECTED_KINDS.has(ev.kind)
-        ? "expected"
-        : CANCELED_KINDS.has(ev.kind)
-          ? "canceled"
-          : null;
-      if (!variant) continue;
-      const coords = resolveEvidenceCoords(ev, staticPayload);
-      if (!coords) continue;
-
-      let entry = markersRef.current.get(ev.evidence_id);
-      if (entry && entry.variant !== variant) {
-        entry.marker.remove();
-        entry = undefined;
+    if (!map || status !== "ready") return;
+    const position = (reset: boolean) => {
+      if (!map.getContainer().clientHeight) return;
+      const { staticPayload, frame, selectedId, corridor } = latest.current;
+      const ev = filterEvidence(frame?.evidence, corridor).find((item) => item.evidence_id === selectedId);
+      const coords = ev && resolveEvidenceCoords(ev, staticPayload);
+      if (reset || !coords) fit(false);
+      if (coords) {
+        const compact = map.getContainer().clientHeight < 250;
+        map.easeTo({ center: coords, offset: [0, compact ? 30 : 0], duration: prefersReducedMotion() ? 0 : 350 });
       }
-      if (!entry) {
-        entry = createMarkerEntry(variant, onClick);
-        entry.marker.setLngLat(coords).addTo(map);
-        markersRef.current.set(ev.evidence_id, entry);
-      } else {
-        entry.marker.setLngLat(coords);
-      }
-      paintMarkerEntry(entry, ev, ev.evidence_id === selectedId, theme);
-      seen.add(ev.evidence_id);
-    }
-    for (const [id, entry] of markersRef.current) {
-      if (!seen.has(id)) {
-        entry.marker.remove();
-        markersRef.current.delete(id);
-      }
-    }
-
-    const selected = selectedId ? visibleEvidence.find((ev) => ev.evidence_id === selectedId) : undefined;
-    const coords = selected ? resolveEvidenceCoords(selected, staticPayload) : null;
-    if (!selected || !coords) {
-      calloutRef.current?.marker.remove();
-      calloutRef.current = null;
-      return;
-    }
-    const key = `${theme}|${selected.evidence_id}|${selected.kind}|${selected.summary}|${selected.route_id ?? ""}`;
-    if (calloutRef.current?.key !== key) {
-      calloutRef.current?.marker.remove();
-      const element = createCallout(selected, theme, () => latest.current.onSelectEvidence(null));
-      const marker = new Marker({ element, anchor: "bottom", offset: [0, -20] });
-      marker.getElement().style.zIndex = "4";
-      calloutRef.current = { marker: marker.setLngLat(coords).addTo(map), key };
-    } else {
-      calloutRef.current.marker.setLngLat(coords);
-    }
-  }, [visibleEvidence, staticPayload, selectedId, theme, status]);
-
-  // Camera: fit the recording's bbox once when geometry first arrives.
-  useEffect(() => {
-    const map = mapRef.current;
-    const bbox = validBbox(staticPayload?.bbox);
-    if (!map || !bbox || fittedRef.current) return;
-    fittedRef.current = true;
-    map.fitBounds(bbox, { padding: 32, duration: 0 });
-  }, [staticPayload, status]);
-
-  // Camera: gently fit to the filtered corridor (or back to the whole bbox) when the filter changes.
-  const prevCorridorRef = useRef(corridor);
-  useEffect(() => {
-    if (prevCorridorRef.current === corridor) return;
-    prevCorridorRef.current = corridor;
-    const map = mapRef.current;
-    const payload = latest.current.staticPayload;
-    if (!map || !payload) return;
-    const bounds = corridor ? corridorBounds(payload, corridor) : validBbox(payload.bbox);
-    if (bounds) map.fitBounds(bounds, { padding: 48, maxZoom: 15, duration: prefersReducedMotion() ? 0 : 600 });
-  }, [corridor]);
-
-  // Camera: ease to a newly selected incident (not on every tick).
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !selectedId) return;
-    const { frame: f, staticPayload: payload } = latest.current;
-    const ev = f?.evidence?.find((x) => x.evidence_id === selectedId);
-    const coords: LngLat | null = ev ? resolveEvidenceCoords(ev, payload) : null;
-    if (coords) map.easeTo({ center: coords, duration: prefersReducedMotion() ? 0 : 500 });
-  }, [selectedId]);
+    };
+    position(previousFit.current !== fit);
+    previousFit.current = fit;
+    const resize = () => position(true);
+    map.on("resize", resize);
+    return () => { map.off("resize", resize); };
+  }, [fit, focusKey, status]);
 
   if (status === "webgl-unavailable") {
     return (
-      <div className="corridor-map" data-map-status={status} style={{ position: "relative" }}>
+      <div className="corridor-map" data-map-status={status}>
         <MapFallbackPanel
           staticPayload={staticPayload}
           evidence={visibleEvidence}
@@ -595,96 +318,28 @@ export function CorridorMap({
   }
 
   return (
-    <div className="corridor-map" data-map-status={status} data-basemap={basemap} style={{ position: "relative" }}>
+    <div className="corridor-map" data-map-status={status} data-basemap={basemap}>
       <div ref={containerRef} className="map-canvas" />
       {basemap === "bare-fallback" && (
-        <div className="map-basemap-badge" role="status" style={badgeStyle}>
-          Basemap fallback: local corridor geometry
-        </div>
+        <div className="map-basemap-badge" role="status">Basemap unavailable · Local geometry</div>
       )}
-      <MapLegend />
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// Overlays
-// ---------------------------------------------------------------------------
-
-const panelBg = "color-mix(in srgb, var(--bg, #ffffff) 88%, transparent)";
-
-const badgeStyle: CSSProperties = {
-  position: "absolute",
-  top: 8,
-  left: 8,
-  zIndex: 2,
-  padding: "2px 10px",
-  borderRadius: 999,
-  font: "12px/1.5 system-ui, sans-serif",
-  background: panelBg,
-  color: "var(--fg, #1a1d23)",
-  border: "1px solid var(--muted, #d9dde3)",
-  pointerEvents: "none",
-};
-
-const swatch = (extra: CSSProperties): CSSProperties => ({
-  display: "inline-block",
-  width: 12,
-  height: 12,
-  boxSizing: "border-box",
-  flex: "none",
-  ...extra,
-});
-
-function LegendRow({ icon, label }: { icon: CSSProperties; label: string }) {
-  return (
-    <li style={{ display: "flex", alignItems: "center", gap: 6 }}>
-      <span aria-hidden="true" style={swatch(icon)} />
-      {label}
-    </li>
-  );
-}
-
-function MapLegend() {
-  return (
-    <div
-      className="map-legend"
-      aria-label="Map legend"
-      role="note"
-      style={{
-        position: "absolute",
-        left: 8,
-        bottom: 8,
-        zIndex: 2,
-        padding: "6px 8px",
-        borderRadius: 6,
-        font: "11px/1.4 system-ui, sans-serif",
-        background: panelBg,
-        color: "var(--fg, #1a1d23)",
-        border: "1px solid var(--muted, #d9dde3)",
-        pointerEvents: "none",
-      }}
-    >
-      <ul style={{ listStyle: "none", margin: 0, padding: 0, display: "grid", gap: 3 }}>
-        <LegendRow icon={{ borderRadius: "50%", border: "2px dashed #64748b" }} label="Expected here (ghost / missing GPS)" />
-        <LegendRow
-          icon={{
-            borderRadius: "50%",
-            border: `2px solid ${EVIDENCE_COLORS.canceled}`,
-            background: `linear-gradient(45deg, transparent 42%, ${EVIDENCE_COLORS.canceled} 42% 58%, transparent 58%)`,
-          }}
-          label="Announced canceled"
-        />
-        <LegendRow
-          icon={{
-            borderRadius: "50%",
-            background: `conic-gradient(${EVIDENCE_COLORS.late} 0 33%, ${EVIDENCE_COLORS.stalled} 0 66%, ${EVIDENCE_COLORS.bunching} 0)`,
-          }}
-          label="Late / Stalled / Bunched"
-        />
-        <LegendRow icon={{ borderRadius: "50%", background: PRESSURE_COLORS.normal }} label="Indego dock" />
-        <LegendRow icon={{ borderRadius: "50%", background: PRESSURE_COLORS.coincident }} label="Coincident pressure" />
-      </ul>
+      {status === "ready" && mapRef.current && (
+        <MapPins map={mapRef.current} evidence={visibleEvidence} staticPayload={staticPayload}
+          selectedId={selectedId} corridor={corridor} onSelectEvidence={onSelectEvidence} />
+      )}
+      <div className="map-controls">
+        <button aria-label="Zoom in" onClick={() => mapRef.current?.zoomIn()}><Icon name="add" /></button>
+        <button aria-label="Zoom out" onClick={() => mapRef.current?.zoomOut()}><Icon name="minus" /></button>
+        <button aria-label="Fit corridors" onClick={() => fit(true)}><Icon name="fit" /></button>
+      </div>
+      <details className="map-key">
+        <summary><Icon name="key" size={16} /> Map key</summary>
+        <span><i /> SEPTA stop</span>
+        <span><i /> Indego station</span>
+        <span><Icon name="bus" /> Bus incident</span>
+        <span><Icon name="bike" /> Dock forecast</span>
+        <small>Select a numbered pin again to cycle through nearby reports. Zoom in to separate locations.</small>
+      </details>
     </div>
   );
 }
@@ -708,71 +363,105 @@ function MapFallbackPanel({
       className="map-fallback"
       role="region"
       aria-label="Corridor map fallback"
-      style={{ overflow: "auto", textAlign: "left", alignContent: "start", placeContent: "start", gap: 8 }}
     >
-      <strong>Map unavailable</strong>
-      <p style={{ margin: 0 }}>
-        WebGL isn't available in this browser, so the corridor map can't draw. Corridor coverage and every incident are
-        listed below and can still be selected.
-      </p>
-
-      <h3 style={{ margin: "8px 0 0", fontSize: "0.9rem" }}>Corridor coverage</h3>
-      {corridors.length === 0 ? (
-        <p style={{ margin: 0 }}>Corridor geometry not loaded yet.</p>
-      ) : (
-        <ul style={{ margin: 0, paddingLeft: "1.1rem" }}>
-          {corridors.map((c) => (
-            <li key={c.corridor_id} aria-current={c.corridor_id === corridor ? "true" : undefined}>
-              <span
-                aria-hidden="true"
-                style={swatch({ background: corridorColor(c.corridor_id), borderRadius: 2, marginRight: 6 })}
-              />
-              <strong>{c.name}</strong> — routes {c.route_ids.join(", ") || "none"} · {c.stop_ids.length} stops ·{" "}
-              {c.station_ids.length} Indego docks
-              {c.corridor_id === corridor ? " (filtered)" : ""}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      <h3 style={{ margin: "8px 0 0", fontSize: "0.9rem" }}>Incidents ({evidence.length})</h3>
-      {evidence.length === 0 ? (
-        <p style={{ margin: 0 }}>No incidents in this frame{corridor ? " for this corridor" : ""}.</p>
-      ) : (
-        <ul style={{ margin: 0, padding: 0, listStyle: "none", display: "grid", gap: 6 }}>
-          {evidence.map((ev) => {
-            const coords = resolveEvidenceCoords(ev, staticPayload);
-            const selected = ev.evidence_id === selectedId;
-            const expected = EXPECTED_KINDS.has(ev.kind);
-            return (
-              <li key={ev.evidence_id} data-evidence-id={ev.evidence_id} data-kind={ev.kind}>
-                <button
-                  type="button"
-                  aria-pressed={selected}
-                  onClick={() => onSelectEvidence(selected ? null : ev.evidence_id)}
-                  style={{ fontWeight: 600, marginRight: 6 }}
-                >
-                  {ev.evidence_id}
-                </button>
-                <span
-                  style={{
-                    padding: "0 6px",
-                    borderRadius: 999,
-                    border: `1px ${expected ? "dashed" : "solid"} ${EVIDENCE_COLORS[ev.kind]}`,
-                    marginRight: 6,
-                  }}
-                >
-                  {EVIDENCE_LABELS[ev.kind]}
-                </span>
-                {ev.summary}{" "}
-                <small style={{ opacity: 0.75 }}>
-                  {coords ? `(${coords[1].toFixed(5)}, ${coords[0].toFixed(5)})` : "(location unknown)"}
-                </small>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+      <p>WebGL unavailable. Use the lists to explore this map.</p>
+      <h3>Corridor coverage</h3>
+      <ul>
+        {corridors.map((c) => (
+          <li key={c.corridor_id} aria-current={c.corridor_id === corridor ? "true" : undefined}>
+            <strong>{c.name}</strong> · routes {c.route_ids.join(", ")} · {c.stop_ids.length} stops · {c.station_ids.length} Indego docks
+          </li>
+        ))}
+      </ul>
+      <h3>Incidents ({evidence.length})</h3>
+      {evidence.map((ev) => {
+        const coords = resolveEvidenceCoords(ev, staticPayload);
+        const selected = ev.evidence_id === selectedId;
+        return (
+          <button key={ev.evidence_id} data-evidence-id={ev.evidence_id} aria-pressed={selected}
+            onClick={() => onSelectEvidence(selected ? null : ev.evidence_id)}>
+            <strong>{EVIDENCE_KIND_META[ev.kind].label}</strong> {ev.summary}
+            <code>{ev.evidence_id}</code>
+            {coords && <small>{coords[1].toFixed(5)}, {coords[0].toFixed(5)}</small>}
+          </button>
+        );
+      })}
     </section>
+  );
+}
+
+// MapLibre owns the position, React owns the button and its accessible state.
+function MapMarker({ map, coords: [lon, lat], children }: { map: MapLibreMap; coords: LngLat; children: ReactNode }) {
+  const [element] = useState(() => document.createElement("div"));
+  useEffect(() => {
+    const marker = new Marker({ element, anchor: "bottom" }).setLngLat([lon, lat]).addTo(map);
+    return () => { marker.remove(); };
+  }, [element, map, lon, lat]);
+  return createPortal(children, element);
+}
+
+function MapPins({ map, evidence, staticPayload, corridor, selectedId, onSelectEvidence }: {
+  map: MapLibreMap;
+  evidence: EvidenceRecord[];
+} & Pick<CorridorMapProps, "staticPayload" | "selectedId" | "corridor" | "onSelectEvidence">) {
+  // Recompute screen-space clusters after the camera settles. Zooming separates nearby reports.
+  const [, setView] = useState(0);
+  useEffect(() => {
+    const refresh = () => setView((n) => n + 1);
+    map.on("moveend", refresh);
+    return () => { map.off("moveend", refresh); };
+  }, [map]);
+
+  const groups: { coords: LngLat; point: ReturnType<MapLibreMap["project"]>; items: EvidenceRecord[] }[] = [];
+  for (const ev of evidence) {
+    const coords = resolveEvidenceCoords(ev, staticPayload);
+    if (!coords) continue;
+    const point = map.project(coords);
+    const group = groups.find((g) => g.point.dist(point) < 44);
+    if (group) group.items.push(ev);
+    else groups.push({ coords, point, items: [ev] });
+  }
+
+  const { clientWidth, clientHeight } = map.getContainer();
+  return (
+    <>
+      {staticPayload?.corridors.map((line) => {
+        if (corridor && line.corridor_id !== corridor) return null;
+        // Place labels on opposite sides of the parallel routes and away from the Broad/Girard intersection.
+        const atEnd = line.corridor_id === "broad" || line.corridor_id === "girard";
+        const point = line.coordinates.at(atEnd ? -1 : 0);
+        if (!point) return null;
+        return (
+          <MapMarker key={line.corridor_id} map={map} coords={[point[0], point[1]]}>
+            <span className="map-label" data-line={line.corridor_id} style={{ borderColor: corridorColor(line.corridor_id) }}>
+              <Icon name="bus" size={15} />{line.route_ids.join(" / ")}
+            </span>
+          </MapMarker>
+        );
+      })}
+      {groups.map(({ coords, point, items }) => {
+        // Offscreen buttons would be invisible tab stops. The full list stays available in the feed.
+        if (point.x < 18 || point.x > clientWidth - 18 || point.y < 44 || point.y > clientHeight) return null;
+        const index = items.findIndex((ev) => ev.evidence_id === selectedId);
+        const active = index >= 0;
+        const ev = items[Math.max(index, 0)];
+        const meta = EVIDENCE_KIND_META[ev.kind];
+        const next = items[(index + 1) % items.length];
+        const label = `${meta.label} · ${ev.summary}`;
+        const position = active ? resolveEvidenceCoords(ev, staticPayload) ?? coords : coords;
+        return (
+          <MapMarker key={coords.join(",")} map={map} coords={position}>
+            <button className="map-pin" data-category={meta.category} data-evidence-id={ev.evidence_id}
+              aria-pressed={active} title={label}
+              aria-label={items.length > 1 ? `${label} · ${items.length} reports here, select to cycle` : label}
+              onClick={() => onSelectEvidence(active && items.length === 1 ? null : next.evidence_id)}>
+              <Icon name={meta.category === "dock" ? "bike" : "bus"} size={19} />
+              {items.length > 1 && <span>{items.length}</span>}
+              {active && <strong>{meta.label}{ev.route_id ? ` · Route ${ev.route_id}` : ""}</strong>}
+            </button>
+          </MapMarker>
+        );
+      })}
+    </>
   );
 }

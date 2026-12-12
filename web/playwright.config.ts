@@ -25,7 +25,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   projects: [
-    { name: "static-replay", testMatch: "replay.spec.ts", use: { baseURL: staticUrl } },
+    { name: "static-replay", testMatch: ["replay.spec.ts", "map.spec.ts"], use: { baseURL: staticUrl } },
     { name: "live-ui", testMatch: "live.spec.ts", use: { baseURL: liveUrl } },
   ],
   webServer: [

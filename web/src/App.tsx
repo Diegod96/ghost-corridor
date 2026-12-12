@@ -17,8 +17,10 @@ import {
   type AppMode,
   type CorridorFrame,
   type HealthResponse,
+  type EvidenceKind,
   type ManifestTick,
   type RecordingManifest,
+  type RecordingSummary,
   type ShiftBrief,
   type StaticPayload,
 } from "./api/client";
@@ -103,6 +105,9 @@ export function App() {
   const isReplay = effectiveMode === "replay";
 
   // --- Data state ----------------------------------------------------------
+  const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
+  const [kind, setKind] = useState<EvidenceKind | "">("");
+  const pendingCitation = useRef<string | null>(null);
   const [manifest, setManifest] = useState<RecordingManifest | null>(null);
   const [manifestError, setManifestError] = useState<LoadError | null>(null);
   const [manifestReload, setManifestReload] = useState(0);
@@ -117,6 +122,8 @@ export function App() {
   const [isPlaying, setIsPlaying] = useState(false);
 
   // --- Brief state ---------------------------------------------------------
+  const [briefOpen, setBriefOpen] = useState(false);
+  const [briefFrame, setBriefFrame] = useState<CorridorFrame | null>(null);
   const [brief, setBrief] = useState<ShiftBrief | null>(null);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
@@ -129,7 +136,11 @@ export function App() {
   const clearBrief = useCallback(() => {
     briefCtrlRef.current?.abort();
     briefCtrlRef.current = null;
+    pendingCitation.current = null;
     setBrief(null);
+    setBriefFrame(null);
+    setBriefOpen(false);
+    setBriefCorridorChoice(null);
     setBriefLoading(false);
     setBriefError(null);
   }, []);
@@ -181,13 +192,24 @@ export function App() {
 
     const ctrl = new AbortController();
     setManifest(null);
+    setStaticError(null);
+    setIsPlaying(false);
+    setKind("");
+    if (requested) clearBrief();
     setManifestError(null);
     setFrame(null);
     setFrameError(null);
+    setFrameLoading(false);
 
     (async () => {
       try {
-        const id = requested ?? (await fetchRecordingsIndex(ctrl.signal)).default_recording_id;
+        let id = requested;
+        if (!id) {
+          const index = await fetchRecordingsIndex(ctrl.signal);
+          if (ctrl.signal.aborted) return;
+          setRecordings(index.recordings);
+          id = index.default_recording_id;
+        }
         const loaded = await fetchRecordingManifest(id, ctrl.signal);
         if (!ctrl.signal.aborted) setManifest(loaded);
       } catch (err) {
@@ -197,7 +219,7 @@ export function App() {
     })();
 
     return () => ctrl.abort();
-  }, [effectiveMode, search.recording, manifestReload]);
+  }, [effectiveMode, search.recording, manifestReload, clearBrief]);
 
   // --- Replay geometry: scope it to the selected recording -----------------
   useEffect(() => {
@@ -360,32 +382,55 @@ export function App() {
 
   const handleCorridorChange = (corridorId: string | null) => {
     setBriefCorridorChoice(null);
+    setKind("");
+    setBriefOpen(false);
     void navigate({
       to: "/",
-      search: (prev: AppSearch) => ({ ...prev, ...pinnedReplay(prev), corridor: corridorId ?? undefined }),
+      search: (prev: AppSearch) => ({
+        ...prev,
+        ...pinnedReplay(prev),
+        corridor: corridorId ?? undefined,
+        selected: corridorId ? undefined : prev.selected,
+      }),
       replace: false,
     });
   };
 
   const handleSelectEvidence = (evidenceId: string | null, asOfOverride?: number) => {
     const jumping = isReplay && asOfOverride !== undefined && asOfOverride !== activeAsOf;
-    if ((search.selected ?? null) === evidenceId && !jumping) return;
-    if (jumping) setIsPlaying(false);
+    setBriefOpen(false);
+    const target = (jumping ? briefFrame : frame)?.evidence?.find((ev) => ev.evidence_id === evidenceId);
+    if (evidenceId) {
+      setIsPlaying(false);
+      setBriefCorridorChoice(null);
+      if (target?.kind !== kind) setKind("");
+    }
+    const clearCorridor = !!search.corridor && !!target && target.corridor_id !== search.corridor;
+    if ((search.selected ?? null) === evidenceId && !jumping && !clearCorridor) return;
     void navigate({
       to: "/",
       search: (prev: AppSearch) => ({
         ...prev,
         ...pinnedReplay(prev),
         ...(isReplay && asOfOverride !== undefined ? { asOf: asOfOverride } : {}),
+        ...(clearCorridor ? { corridor: undefined } : {}),
         selected: evidenceId ?? undefined,
       }),
       replace: false,
     });
   };
 
+  const handleRecordingChange = (id: string) => {
+    if (id === recordingId) return;
+    frameCtrlRef.current?.abort();
+    setIsPlaying(false);
+    void navigate({ to: "/", search: { mode: "replay", recording: id } });
+  };
+
   const handleModeChange = (next: AppMode) => {
     if (IS_STATIC_DEMO && next === "live") return;
     if (next === effectiveMode) return;
+    setKind("");
     frameCtrlRef.current?.abort();
     clearBrief();
     setIsPlaying(false);
@@ -469,15 +514,17 @@ export function App() {
     if (activeCorridor) return activeCorridor;
     const evidence = frame?.evidence ?? [];
     const selectedEv = selectedId ? evidence.find((ev) => ev.evidence_id === selectedId) : undefined;
-    if (selectedEv) return selectedEv.corridor_id;
     const frameCorridors = frame?.corridor_ids ?? [];
+    if (selectedEv && frameCorridors.includes(selectedEv.corridor_id)) return selectedEv.corridor_id;
     const withEvidence = frameCorridors.find((id) => evidence.some((ev) => ev.corridor_id === id));
     return withEvidence ?? frameCorridors[0] ?? staticPayload?.corridors[0]?.corridor_id ?? FALLBACK_CORRIDOR;
   }, [activeCorridor, selectedId, frame, staticPayload]);
   const briefCorridorId = briefCorridorChoice ?? defaultBriefCorridor;
 
   const requestBrief = () => {
-    if (!frame) return;
+    if (!frame || frameLoading) return;
+    setBriefOpen(true);
+    setIsPlaying(false);
     briefCtrlRef.current?.abort();
     const ctrl = new AbortController();
     briefCtrlRef.current = ctrl;
@@ -501,6 +548,7 @@ export function App() {
       .then((result) => {
         if (ctrl.signal.aborted) return;
         setBrief(result);
+        setBriefFrame(frame);
       })
       .catch((err: unknown) => {
         if (isAbortError(err) || ctrl.signal.aborted) return;
@@ -539,19 +587,24 @@ export function App() {
 
   return (
     <div className="app" data-mode={effectiveMode}>
+      <nav className="skip-controls" aria-label="Dashboard shortcuts">
+        {!briefOpen && <button onClick={() => document.getElementById("incident-filter")?.focus()}>Skip to incidents</button>}
+        <button onClick={() => document.getElementById("brief-corridor")?.focus()}>Skip to handoff brief</button>
+        {isReplay && manifest && (
+          <button onClick={() => document.getElementById("replay-position")?.focus()}>Skip to replay position</button>
+        )}
+      </nav>
       <OpsHeader
         mode={effectiveMode}
         isStaticDemo={IS_STATIC_DEMO}
         frame={frame}
         health={isReplay ? null : health}
         liveHealthUnavailable={liveHealthUnavailable}
-        corridors={corridors}
-        activeCorridor={activeCorridor}
         shareUrl={shareUrl}
-        recordingLabel={manifest?.label ?? null}
-        isLoadingFrame={frameLoading}
+        recordings={recordings}
+        manifest={manifest}
         onModeChange={handleModeChange}
-        onCorridorChange={handleCorridorChange}
+        onRecordingChange={handleRecordingChange}
       />
 
       <div className="app-banners">
@@ -631,8 +684,15 @@ export function App() {
         ) : null}
       </div>
 
-      <main className="app-main">
+      <main className="app-main" data-brief-open={briefOpen}>
         <section className="app-map" aria-label="Corridor map">
+          <select className="ops-corridor-filter" aria-label="Filter by corridor" value={activeCorridor ?? ""}
+            onChange={(e) => handleCorridorChange(e.target.value || null)}>
+            <option value="">All corridors</option>
+            {corridors.map((c) => (
+              <option key={c.corridor_id} value={c.corridor_id}>{c.name} ({c.route_ids.join(", ")})</option>
+            ))}
+          </select>
           <CorridorMapPane
             mode={effectiveMode}
             staticPayload={staticPayload}
@@ -645,6 +705,13 @@ export function App() {
 
         <div className="ops-panel">
           <IncidentFeed
+            pendingCitation={pendingCitation}
+            hidden={briefOpen}
+            kind={kind}
+            onKindChange={(next) => {
+              setKind(next);
+              if (next && selectedId) handleSelectEvidence(null);
+            }}
             frame={frame}
             activeCorridor={activeCorridor}
             selectedId={selectedId}
@@ -653,6 +720,10 @@ export function App() {
             onSelectCorridor={handleCorridorChange}
           />
           <CopilotDrawer
+            open={briefOpen}
+            onOpenChange={setBriefOpen}
+            briefFrame={briefFrame}
+            frameLoading={frameLoading}
             mode={effectiveMode}
             frame={frame}
             corridors={corridors}
@@ -664,7 +735,10 @@ export function App() {
             briefCorridorId={briefCorridorId}
             onBriefCorridorChange={setBriefCorridorChoice}
             onRequestBrief={requestBrief}
-            onSelectEvidence={handleSelectEvidence}
+            onSelectEvidence={(id, asOf) => {
+              pendingCitation.current = id;
+              handleSelectEvidence(id, asOf);
+            }}
             onJumpToFrame={isReplay ? handleJumpToFrame : undefined}
           />
         </div>
@@ -673,11 +747,11 @@ export function App() {
       {isReplay && manifest && activeAsOf !== null ? (
         <footer className="app-scrubber">
           <ReplayScrubber
-            manifest={manifest}
+            ticks={selectableTicks}
             currentAsOf={activeAsOf}
             isPlaying={isPlaying}
             isLoadingFrame={frameLoading}
-            onScrub={handleScrub}
+            onScrub={handleJumpToFrame}
             onTogglePlay={handleTogglePlay}
           />
         </footer>

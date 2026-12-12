@@ -1,12 +1,17 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import type { components } from "../api/schema";
-import { formatEtWithZone } from "../lib/time";
+import { Icon } from "./Icon";
+import { EVIDENCE_KIND_META, formatEtWithZone } from "../lib/time";
 
 type CorridorFrame = components["schemas"]["CorridorFrame"];
 type ShiftBrief = components["schemas"]["ShiftBrief"];
 type StaticCorridorGeometry = components["schemas"]["StaticCorridorGeometry"];
 
 export interface CopilotDrawerProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  briefFrame: CorridorFrame | null;
+  frameLoading: boolean;
   mode: "replay" | "live";
   frame: CorridorFrame | null;
   corridors: StaticCorridorGeometry[];
@@ -44,6 +49,10 @@ function errorHint(message: string): string | null {
 }
 
 export function CopilotDrawer({
+  open,
+  onOpenChange,
+  briefFrame,
+  frameLoading,
   mode,
   frame,
   corridors,
@@ -62,20 +71,43 @@ export function CopilotDrawer({
   const corridorName = (id: string) =>
     options.find((o) => o.id === id)?.label ?? corridors.find((c) => c.corridor_id === id)?.name ?? id;
 
+  const back = useRef<HTMLButtonElement>(null);
+  const requestButton = useRef<HTMLButtonElement>(null);
+  const article = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (open) back.current?.focus({ preventScroll: true });
+  }, [open]);
+  useEffect(() => {
+    if (article.current) article.current.scrollTop = 0;
+  }, [brief]);
+
   const actionLabel = mode === "replay" ? "Open handoff brief" : "Generate Brief";
   const isPinnedElsewhere = brief !== null && frame !== null && brief.frame_id !== frame.frame_id;
   const hint = briefError ? errorHint(briefError) : null;
 
   const handleCitation = (evidenceId: string) => {
-    const jumpAsOf = brief && isPinnedElsewhere && mode === "replay" ? brief.as_of : undefined;
+    const jumpAsOf = mode === "replay" ? brief?.as_of : undefined;
     onSelectEvidence(evidenceId, jumpAsOf);
   };
 
   return (
     <aside className="copilot-drawer" aria-label="Copilot">
       <header className="copilot-header">
-        <h2>Copilot</h2>
+        <div className="brief-title">
+          {open ? (
+            <button ref={back} className="brief-back" onClick={() => {
+              onOpenChange(false);
+              requestAnimationFrame(() => requestButton.current?.focus());
+            }}><Icon name="previous" /> Incidents</button>
+          ) : <h2><Icon name="brief" size={21} /> Handoff brief</h2>}
+          {brief && !open && (
+            <button className="brief-pin" onClick={() => onOpenChange(true)}>
+              <Icon name="pin" size={15} /> View pinned brief · {formatEtWithZone(brief.as_of)}
+            </button>
+          )}
+        </div>
         <select
+          id="brief-corridor"
           className="copilot-corridor"
           aria-label="Brief corridor"
           value={briefCorridorId}
@@ -91,8 +123,9 @@ export function CopilotDrawer({
         </select>
         <button
           type="button"
+          ref={requestButton}
           className="copilot-primary"
-          disabled={briefLoading || frame === null}
+          disabled={briefLoading || frameLoading || frame === null}
           aria-busy={briefLoading}
           onClick={onRequestBrief}
         >
@@ -100,24 +133,23 @@ export function CopilotDrawer({
         </button>
       </header>
 
-      {briefError ? (
+      {open && briefError ? (
         <div className="copilot-error" role="alert">
           <strong>Brief unavailable.</strong> {hint ?? briefError}
           {hint ? <span className="copilot-error-detail"> ({briefError})</span> : null}
         </div>
       ) : null}
 
-      {briefLoading ? (
+      {open && briefLoading ? (
         <p className="copilot-loading" role="status">
           Building brief…
         </p>
       ) : null}
 
-      {brief ? (
-        <article className="copilot-brief">
+      {open && brief ? (
+        <article ref={article} className="copilot-brief" tabIndex={0} aria-label="Handoff brief">
           <div className="copilot-pinned" data-pinned-elsewhere={isPinnedElsewhere || undefined}>
-            <span className="copilot-pinned-time">Frame at {formatEtWithZone(brief.as_of)}</span>
-            <span className="copilot-pinned-frame">{brief.frame_id}</span>
+            <span className="copilot-pinned-time"><Icon name="pin" size={15} /> Pinned at {formatEtWithZone(brief.as_of)}</span>
             <span className="copilot-pinned-corridor">{corridorName(brief.corridor_id)}</span>
             <span className="copilot-source" data-source={brief.source}>
               {brief.source === "llm"
@@ -129,7 +161,7 @@ export function CopilotDrawer({
           {isPinnedElsewhere && frame ? (
             <div className="copilot-stale" role="status">
               <span>
-                Pinned to earlier/other frame: brief at {formatEtWithZone(brief.as_of)}, viewing{" "}
+                This brief is pinned to {formatEtWithZone(brief.as_of)}. Now viewing{" "}
                 {formatEtWithZone(frame.as_of)}.
               </span>
               {onJumpToFrame ? (
@@ -137,7 +169,7 @@ export function CopilotDrawer({
                   Jump to pinned frame
                 </button>
               ) : null}
-              <button type="button" disabled={briefLoading} onClick={onRequestBrief}>
+              <button type="button" disabled={briefLoading || frameLoading} onClick={onRequestBrief}>
                 Refresh for current frame
               </button>
             </div>
@@ -159,25 +191,23 @@ export function CopilotDrawer({
 
           {brief.evidence_ids && brief.evidence_ids.length > 0 ? (
             <div className="copilot-citations" role="group" aria-label="Cited evidence">
-              {brief.evidence_ids.map((eid) => (
-                <button
-                  key={eid}
-                  type="button"
-                  className="evidence-chip"
-                  data-evidence-id={eid}
-                  aria-pressed={eid === selectedEvidenceId}
-                  onClick={() => handleCitation(eid)}
-                >
-                  {eid}
-                </button>
-              ))}
+              <h4>Cited evidence</h4>
+              {isPinnedElsewhere && mode === "live" && <p>These citations refer to a previous live frame.</p>}
+              {brief.evidence_ids.map((eid) => {
+                const evidence = briefFrame?.evidence?.find((ev) => ev.evidence_id === eid);
+                return (
+                  <button key={eid} className="evidence-chip" data-evidence-id={eid}
+                    disabled={isPinnedElsewhere && mode === "live"}
+                    aria-pressed={!isPinnedElsewhere && eid === selectedEvidenceId} onClick={() => handleCitation(eid)}>
+                    {evidence && <strong>{EVIDENCE_KIND_META[evidence.kind].label}</strong>}
+                    <code>{eid}</code>
+                  </button>
+                );
+              })}
             </div>
           ) : null}
+          <code className="copilot-pinned-frame">{brief.frame_id}</code>
         </article>
-      ) : !briefLoading && !briefError ? (
-        <p className="copilot-empty">
-          {frame === null ? "Awaiting frame..." : `Select a corridor and press "${actionLabel}".`}
-        </p>
       ) : null}
     </aside>
   );
