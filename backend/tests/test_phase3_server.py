@@ -2,7 +2,7 @@
 
 Fully offline. LLM calls go to pydantic-ai `FunctionModel` (which never checks
 ALLOW_MODEL_REQUESTS); app/policy/HTTP tests use a 2-tick Parquet bundle built in tmp from the
-committed fixture, and one module-scoped group exercises the real fixtures/rush-hour-phl bundle.
+committed fixture, and one module-scoped group exercises the shipped recordings.
 """
 
 import asyncio
@@ -77,6 +77,7 @@ from app.tick import FEED_ORDER, FeedFetcher, TickResult
 BACKEND = Path(__file__).resolve().parents[1]
 REAL_FIXTURES_DIR = BACKEND.parent / "fixtures"
 REAL_ID = "rush-hour-phl"
+OBSERVED_ID = "observed-phl-2026-12-11-pm"
 REAL_MANIFEST = RecordingManifest.model_validate_json(
     (REAL_FIXTURES_DIR / REAL_ID / "manifest.json").read_text()
 )
@@ -1320,21 +1321,25 @@ def test_export_paths_and_urls_are_colon_free(exported: tuple[Path, RecordingsIn
     files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     assert files and all(":" not in f for f in files)
 
-    expected = {"index.json", f"{REAL_ID}/manifest.json", f"{REAL_ID}/static.json"}
     index_json = json.loads((out / "index.json").read_text())
     assert index_json == index.model_dump(mode="json")
     assert index_json["default_recording_id"] == REAL_ID
-    urls = [r["manifest_url"] for r in index_json["recordings"]]
-    assert urls == [f"/demo/{REAL_ID}/manifest.json"]
+    assert {OBSERVED_ID, REAL_ID} <= {r.recording_id for r in index.recordings}
 
-    manifest = RecordingManifest.model_validate_json((out / REAL_ID / "manifest.json").read_text())
-    urls.append(manifest.static_url or "")
-    for tick in manifest.ticks:
-        assert tick.frame_url is not None
-        urls.append(tick.frame_url)
-        urls.extend(tick.brief_urls.values())
+    urls = []
+    for recording in index.recordings:
+        rec_id = recording.recording_id
+        assert recording.manifest_url == f"/demo/{rec_id}/manifest.json"
+        manifest = RecordingManifest.model_validate_json((out / rec_id / "manifest.json").read_text())
+        assert manifest.recording_id == rec_id
+        assert manifest.static_url is not None
+        urls.extend([recording.manifest_url, manifest.static_url])
+        for tick in manifest.ticks:
+            assert tick.frame_url is not None
+            urls.append(tick.frame_url)
+            urls.extend(tick.brief_urls.values())
     assert all(u.startswith("/demo/") and ":" not in u for u in urls)
-    expected |= {u.removeprefix("/demo/") for u in urls}
+    expected = {"index.json", *(u.removeprefix("/demo/") for u in urls)}
     assert set(files) == expected  # every URL resolves to a file, and nothing else is written
 
 
@@ -1358,22 +1363,27 @@ def test_export_is_byte_identical_to_independent_computation(
             assert brief_text == canonical(build_template_brief(frame, cid))
 
 
+@pytest.mark.parametrize("recording_id", [REAL_ID, OBSERVED_ID])
 def test_replay_api_matches_static_export(
-    exported: tuple[Path, RecordingsIndex], real_replay_client: TestClient
+    exported: tuple[Path, RecordingsIndex], real_replay_client: TestClient, recording_id: str
 ):
     out, _ = exported
-    rec = out / REAL_ID
+    rec = out / recording_id
     client = real_replay_client
-    static_url = client.get(f"/api/replay/{REAL_ID}/manifest").json()["static_url"]
-    assert canonical(client.get(static_url).json()) == (rec / "static.json").read_text()
+    api_manifest = RecordingManifest.model_validate(
+        client.get(f"/api/replay/{recording_id}/manifest").json()
+    )
+    assert api_manifest.static_url is not None
+    assert canonical(client.get(api_manifest.static_url).json()) == (rec / "static.json").read_text()
     manifest = RecordingManifest.model_validate_json((rec / "manifest.json").read_text())
+    assert api_manifest.label == manifest.label
     for tick in manifest.ticks:
         t = tick.tick_closed_at
-        resp = client.get(f"/api/replay/{REAL_ID}/state", params={"asOf": t})
+        resp = client.get(f"/api/replay/{recording_id}/state", params={"asOf": t})
         assert canonical(resp.json()) == (rec / "frames" / f"{t}.json").read_text()
         for cid in tick.brief_urls:
             body = {"mode": "replay", "frame_id": tick.frame_id, "corridor_id": cid}
-            brief = client.post("/api/brief", json={**body, "recording_id": REAL_ID})
+            brief = client.post("/api/brief", json={**body, "recording_id": recording_id})
             assert brief.status_code == 200
             assert canonical(brief.json()) == (rec / "briefs" / str(t) / f"{cid}.json").read_text()
 
