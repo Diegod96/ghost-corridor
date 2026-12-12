@@ -14,6 +14,7 @@ from app.detector import compute_frame
 from app.schemas import PollRecord, RecordingManifest
 from app.tick import FEED_ORDER
 from scripts import record_fixture as recorder
+from scripts.eval_forecast import evaluate_fixture_dir
 
 OBSERVED_FIXTURE = recorder.REPO_ROOT / "fixtures" / "observed-phl-2026-12-11-pm"
 
@@ -156,6 +157,13 @@ def test_observed_fixture_preserves_capture_window_and_poll_provenance():
     assert len(selectable) == manifest.selectable_tick_count
     assert selectable == [tick.tick_closed_at for tick in manifest.ticks]
     assert recorder._live_quality(polls) in manifest.notes
+
+
+def test_forecast_evaluator_recognizes_the_observed_recording():
+    report = evaluate_fixture_dir(OBSERVED_FIXTURE)
+    assert report.source == "observed"
+    assert list(report.days) == ["2026-12-11"]
+    assert report.bikes.forecast_samples > 0 and report.docks.forecast_samples > 0
 
 
 def test_observed_detector_evidence_at_the_first_selectable_tick():

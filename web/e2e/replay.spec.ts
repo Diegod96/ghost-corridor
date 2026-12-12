@@ -19,6 +19,17 @@ test("static entry loads the default export even when the URL asks for live", as
   );
 });
 
+test("the observed evening replay opens on its own first selectable frame", async ({ page }) => {
+  const id = "observed-phl-2026-12-11-pm";
+  const manifest = await readDemo<RecordingManifest>(`${id}/manifest.json`);
+  await page.goto(`/?mode=replay&recording=${id}`);
+  await expect(page.getByText(manifest.label, { exact: true })).toBeVisible();
+  await expectFrameAt(page, manifest.first_selectable_as_of);
+  await expect(page.getByRole("textbox", { name: "Shareable link" })).toHaveValue(
+    new URL(`/?mode=replay&recording=${id}&asOf=${manifest.first_selectable_as_of}`, page.url()).href,
+  );
+});
+
 test("incident deep link survives reload and keeps the WebGL fallback and feed in sync", async ({ page }) => {
   const { asOf, corridor, selected } = marketGhost;
   const indexRequests: string[] = [];

@@ -329,7 +329,7 @@ def _fixture_source(path: Path) -> DataSource:
     notes = data.get("notes") or ""
     if notes.startswith("seed-rush-hour:"):
         return "seeded"
-    if notes.startswith("live:"):
+    if notes.startswith(("live:", "Live capture of ")):
         return "observed"
     return "unclassified"
 

@@ -1370,6 +1370,7 @@ def test_replay_api_matches_static_export(
     out, _ = exported
     rec = out / recording_id
     client = real_replay_client
+    assert client.get("/api/recordings").json()["default_recording_id"] == REAL_ID
     api_manifest = RecordingManifest.model_validate(
         client.get(f"/api/replay/{recording_id}/manifest").json()
     )
