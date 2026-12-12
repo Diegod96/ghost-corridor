@@ -562,13 +562,6 @@ def test_load_tables_from_parquet_is_atomic_and_requires_all_files(tmp_path: Pat
 
 
 def test_run_tick_enforces_deadline_when_fetcher_swallows_cancel():
-    async def stubborn() -> FeedFetchOutcome:
-        try:
-            await asyncio.sleep(0.5)
-        except asyncio.CancelledError:
-            await asyncio.sleep(0.12)
-        return FeedFetchOutcome("trip_updates", 1000, 1004, 200, True, None, _trip_updates_pb(997))
-
     async def ok_vp() -> FeedFetchOutcome:
         return FeedFetchOutcome("vehicles", 1000, 1001, 200, True, None, _vehicles_pb(995))
 
@@ -578,24 +571,46 @@ def test_run_tick_enforces_deadline_when_fetcher_swallows_cancel():
         )
 
     async def scenario(db: DatabaseWorker):
-        t0 = time.perf_counter()
-        result = await run_tick(
-            db,
-            fetchers={"vehicles": ok_vp, "trip_updates": stubborn, "station_status": ok_ss},
-            timeout_s=0.04,
-            clock=lambda: 1002.0,
-            tick_id="tick-stubborn",
+        release_fetch = asyncio.Event()
+        cancelled_fetch: asyncio.Future[asyncio.Task[FeedFetchOutcome]] = (
+            asyncio.get_running_loop().create_future()
         )
-        elapsed = time.perf_counter() - t0
-        await asyncio.sleep(0.16)
-        return elapsed, result
+
+        async def stubborn() -> FeedFetchOutcome:
+            try:
+                await release_fetch.wait()
+            except asyncio.CancelledError:
+                fetch_task = asyncio.current_task()
+                assert fetch_task is not None
+                cancelled_fetch.set_result(fetch_task)
+                await release_fetch.wait()
+            return FeedFetchOutcome(
+                "trip_updates", 1000, 1004, 200, True, None, _trip_updates_pb(997)
+            )
+
+        async with asyncio.timeout(5.0) as guard:
+            try:
+                result = await run_tick(
+                    db,
+                    fetchers={"vehicles": ok_vp, "trip_updates": stubborn, "station_status": ok_ss},
+                    timeout_s=0.04,
+                    clock=lambda: 1002.0,
+                    tick_id="tick-stubborn",
+                )
+                fetch_task = await cancelled_fetch
+                assert not fetch_task.done()
+            finally:
+                release_fetch.set()
+            assert (await fetch_task).ok
+        assert not guard.expired()
+        return result
 
     with DatabaseWorker() as db:
-        elapsed, result = asyncio.run(scenario(db))
-        assert elapsed < 0.10
+        result = asyncio.run(scenario(db))
         by_feed = {p.feed: p for p in result.polls}
         assert not by_feed["trip_updates"].ok and by_feed["trip_updates"].error_code == "timeout"
-        assert _counts(db)["trip_updates"] == 0
+        counts = _counts(db)
+        assert counts["trip_updates"] == counts["stop_time_updates"] == 0
 
 
 def test_run_tick_caller_cancel_cancels_child_fetches():
@@ -647,8 +662,8 @@ def test_record_fixture_publish_guards_unrelated_files_and_swaps_atomically(tmp_
     dest.mkdir()
     keep = dest / "keep.txt"
     keep.write_text("do not delete")
-    staging = tmp_path / "staging"
-    staging.mkdir()
+    staging = tmp_path / ".staging" / "bundle"
+    staging.mkdir(parents=True)
     (staging / "manifest.json").write_text("{}")
 
     with pytest.raises(SystemExit):
@@ -664,7 +679,8 @@ def test_record_fixture_publish_guards_unrelated_files_and_swaps_atomically(tmp_
     assert (staging / "manifest.json").read_text() == '{"version": 1}'
 
 
-def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path):
+@pytest.mark.parametrize("compact", [False, True])
+def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path, compact: bool):
     rows = [
         ("t1", "p1", 100, "tripA", "21", 0, "20261207", "SCHEDULED", "v1", 95, 10),
         ("t1", "p1", 100, "tripA", "21", 0, "20261207", "SCHEDULED", "v1", 95, 90),
@@ -673,6 +689,6 @@ def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path):
     sql = "INSERT INTO trip_updates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     con_a.executemany(sql, rows)
     con_b.executemany(sql, list(reversed(rows)))
-    a = export_tables_to_parquet(con_a, tmp_path / "a", tables=("trip_updates",))
-    b = export_tables_to_parquet(con_b, tmp_path / "b", tables=("trip_updates",))
+    a = export_tables_to_parquet(con_a, tmp_path / "a", tables=("trip_updates",), compact=compact)
+    b = export_tables_to_parquet(con_b, tmp_path / "b", tables=("trip_updates",), compact=compact)
     assert a["trip_updates"].read_bytes() == b["trip_updates"].read_bytes()

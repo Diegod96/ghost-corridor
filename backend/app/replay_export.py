@@ -1,21 +1,21 @@
-"""Precompute replay recordings and export them as a static, colon-free JSON bundle.
+"""Precompute replay recordings for the server image or the static demo.
 
 `python -m app.replay_export --out ../web/dist/demo [--fixtures-dir DIR] [--default-recording-id ID]`
-
-The server's replay routes and this exporter share `load_replay_recordings` and
-`build_template_brief`, so /api/* and /demo/* serve byte-identical frames, statics and briefs.
+`python -m app.replay_export --startup-bundle .cache/replay-startup.json`
 """
 
 import argparse
+import hashlib
 import json
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import load_settings
 from app.copilot import build_template_brief
-from app.db import load_tables_from_parquet, open_connection
+from app.db import SCHEMA_TABLES, load_tables_from_parquet, open_connection
 from app.detector import compute_frame
 from app.gtfs_etl import build_static_payload
 from app.schemas import (
@@ -27,12 +27,17 @@ from app.schemas import (
     StaticPayload,
 )
 
+logger = logging.getLogger(__name__)
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+STARTUP_BUNDLE_PATH = BACKEND_DIR / ".cache" / "replay-startup.json"
+
 
 @dataclass(frozen=True)
 class ReplayRecording:
     manifest: RecordingManifest
     static_payload: StaticPayload
     frames: tuple[CorridorFrame, ...]  # one per manifest tick, in manifest order
+    fixture_dir: Path
 
 
 def find_recording_dirs(fixtures_dir: Path) -> list[Path]:
@@ -64,10 +69,61 @@ def load_replay_recordings(
                 compute_frame(con, t.tick_closed_at, recording_id=manifest.recording_id)
                 for t in manifest.ticks
             )
-            recordings.append(ReplayRecording(manifest, static_payload, frames))
+            recordings.append(ReplayRecording(manifest, static_payload, frames, rec_dir))
     finally:
         con.close()
     return sorted(recordings, key=lambda r: r.manifest.recording_id)
+
+
+class ReplayStartupBundle(BaseModel):
+    inputs_digest: str
+    recordings: tuple[ReplayRecording, ...]
+
+
+def _replay_inputs_digest(fixtures_dir: Path) -> str:
+    """Cover every replay input, including code and locked dependencies."""
+    digest = hashlib.sha256()
+    fixture_names = ("manifest.json", *(f"{table}.parquet" for table in SCHEMA_TABLES))
+    fixture_files = [
+        path / name for path in find_recording_dirs(fixtures_dir) for name in fixture_names
+    ]
+    backend_files = [BACKEND_DIR / "uv.lock", *sorted((BACKEND_DIR / "app").glob("*.py"))]
+    for root, paths in ((BACKEND_DIR, backend_files), (fixtures_dir, fixture_files)):
+        for path in paths:
+            digest.update(path.relative_to(root).as_posix().encode())
+            digest.update(b"\0")
+            with path.open("rb") as source:
+                digest.update(hashlib.file_digest(source, "sha256").digest())
+    return digest.hexdigest()
+
+
+def export_startup_bundle(fixtures_dir: Path, out_path: Path) -> None:
+    inputs_digest = _replay_inputs_digest(fixtures_dir)
+    recordings = tuple(
+        replace(rec, fixture_dir=rec.fixture_dir.relative_to(fixtures_dir))
+        for rec in load_replay_recordings(fixtures_dir, threads=1)
+    )
+    bundle = ReplayStartupBundle(inputs_digest=inputs_digest, recordings=recordings)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(bundle.model_dump_json() + "\n", encoding="utf-8")
+
+
+def load_startup_bundle(fixtures_dir: Path) -> tuple[ReplayRecording, ...] | None:
+    try:
+        if not STARTUP_BUNDLE_PATH.is_file():
+            return None
+        bundle = ReplayStartupBundle.model_validate_json(STARTUP_BUNDLE_PATH.read_bytes())
+        if bundle.inputs_digest == _replay_inputs_digest(fixtures_dir):
+            return tuple(
+                replace(rec, fixture_dir=fixtures_dir / rec.fixture_dir) for rec in bundle.recordings
+            )
+        logger.warning("replay startup bundle inputs changed; computing replay from fixtures")
+    except (OSError, ValidationError) as exc:
+        logger.warning(
+            "could not load replay startup bundle (%s); computing replay from fixtures",
+            type(exc).__name__,
+        )
+    return None
 
 
 def resolve_default_recording_id(recording_ids: list[str], preferred: str | None) -> str:
@@ -149,10 +205,15 @@ def export_replay_bundle(
 def main() -> None:
     settings = load_settings()
     parser = argparse.ArgumentParser(description="Export the static replay demo bundle.")
-    parser.add_argument("--out", type=Path, required=True, help="output dir, e.g. web/dist/demo")
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--out", type=Path, help="static demo output dir, e.g. web/dist/demo")
+    output.add_argument("--startup-bundle", type=Path, help="server startup bundle file")
     parser.add_argument("--fixtures-dir", type=Path, default=settings.fixtures_dir)
     parser.add_argument("--default-recording-id", default=settings.default_recording_id)
     args = parser.parse_args()
+    if args.startup_bundle is not None:
+        export_startup_bundle(args.fixtures_dir, args.startup_bundle)
+        return
     index = export_replay_bundle(
         args.fixtures_dir, args.out, default_recording_id=args.default_recording_id
     )

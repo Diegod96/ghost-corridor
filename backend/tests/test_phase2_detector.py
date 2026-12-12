@@ -902,7 +902,9 @@ def test_indego_rebalance_jump_resets_window():
 
 def _rates(*series: SeriesEvalResult) -> list[float]:
     metrics: list[AlertMetrics] = [m for s in series for m in (s.forecast_alerts, s.naive_alerts)]
-    return [v for m in metrics for v in (m.precision, m.recall, m.false_alarm_rate, m.coverage)]
+    return [
+        v for m in metrics for v in (m.precision, m.recall, m.false_alarm_rate) if v is not None
+    ]
 
 
 def test_eval_forecast_beats_persistence_on_a_ramp():
@@ -928,9 +930,10 @@ def test_eval_forecast_beats_persistence_on_a_ramp():
     assert all(0.0 <= r <= 1.0 for r in _rates(report.bikes, report.docks))
 
 
-def test_eval_forecast_on_recorded_fixture(capsys: pytest.CaptureFixture[str]):
+def test_eval_forecast_on_seeded_fixture(capsys: pytest.CaptureFixture[str]):
     report = evaluate_fixture_dir(FIXTURE)
     assert report.fixture_label == FIXTURE.name
+    assert report.source == "seeded"
     assert report.evaluated_ticks > 0
     assert report.bikes.forecast_samples > 0 and report.docks.forecast_samples > 0
     assert report.bikes.forecast_mae is not None and report.bikes.persistence_mae is not None

@@ -1,21 +1,20 @@
-"""Offline backtest of the Indego 15-minute linear forecast against "<= N now" persistence.
+"""Offline Indego 15-minute backtest against persistence, per Philadelphia day and overall.
 
-For each tick `as_of` with a ground-truth tick near `as_of + horizon`, every station series
-(bikes while renting, docks while returning) is forecast with `forecast_station_series` and
-scored against the value the station reported by that future tick. Deterministic: rows are
-read in a fixed order and no wall clock is used.
-
-Usage: uv run --directory backend python scripts/eval_forecast.py [--fixture DIR] [--json]
+From the repository root: uv run --directory backend python scripts/eval_forecast.py --help
 """
 
 import argparse
 import json
 import sys
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
-from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from itertools import groupby
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
+from zoneinfo import ZoneInfo
 
 import duckdb
 
@@ -28,10 +27,18 @@ from app.detector import SeriesKind, forecast_station_series
 
 DEFAULT_FIXTURE = BACKEND_DIR.parent / "fixtures" / "rush-hour-phl"
 MATCH_TOLERANCE_S = 60
-_SERIES: tuple[tuple[SeriesKind, int, int], ...] = (("bikes", 1, 3), ("docks", 2, 4))
+DataSource = Literal["observed", "observed-changes", "seeded", "unclassified"]
+_SERIES: tuple[SeriesKind, ...] = ("bikes", "docks")
 
-# (last_reported, bikes, docks, is_renting, is_returning, received_at)
-_Row = tuple[int, int, int, bool, bool, int]
+
+class _Observation(NamedTuple):
+    reported: int
+    available: int
+    bikes: int
+    docks: int
+    renting: bool
+    returning: bool
+    capacity: int
 
 
 @dataclass(frozen=True)
@@ -40,17 +47,20 @@ class AlertMetrics:
     fp: int
     fn: int
     tn: int
-    precision: float
-    recall: float
-    false_alarm_rate: float
-    coverage: float
+    precision: float | None
+    recall: float | None
+    false_alarm_rate: float | None
 
 
 @dataclass(frozen=True)
 class SeriesEvalResult:
-    series_kind: Literal["bikes", "docks"]
+    series_kind: SeriesKind
+    candidate_samples: int
+    history_ready_samples: int
     total_samples: int
+    truth_coverage: float | None
     forecast_samples: int
+    forecast_coverage: float | None
     forecast_mae: float | None
     persistence_mae: float | None
     forecast_alerts: AlertMetrics
@@ -58,41 +68,243 @@ class SeriesEvalResult:
 
 
 @dataclass(frozen=True)
-class ForecastEvalReport:
-    fixture_label: str
-    threshold: int
-    horizon_s: int
+class EvaluationPeriod:
+    first_tick: int | None
+    last_tick: int | None
+    input_ticks: int
     evaluated_ticks: int
+    candidate_stations: int
+    scored_stations: int
     bikes: SeriesEvalResult
     docks: SeriesEvalResult
 
 
-def _ratio(num: float, den: float) -> float:
-    return round(num / den, 4) if den else 0.0
+@dataclass(frozen=True)
+class ForecastEvalReport(EvaluationPeriod):
+    fixture_label: str
+    source: DataSource
+    threshold: int
+    horizon_s: int
+    truth_tolerance_s: int
+    timezone: str
+    days: dict[str, EvaluationPeriod]
 
 
-def _alerts(pairs: list[tuple[bool, bool]], coverage: float) -> AlertMetrics:
-    """pairs are (predicted_positive, actual_positive)."""
-    tp = sum(p and a for p, a in pairs)
-    fp = sum(p and not a for p, a in pairs)
-    fn = sum(a and not p for p, a in pairs)
-    tn = len(pairs) - tp - fp - fn
-    return AlertMetrics(
-        tp=tp,
-        fp=fp,
-        fn=fn,
-        tn=tn,
-        precision=_ratio(tp, tp + fp),
-        recall=_ratio(tp, tp + fn),
-        false_alarm_rate=_ratio(fp, fp + tn),
-        coverage=round(coverage, 4),
+def _ratio(num: float, den: int) -> float | None:
+    return round(num / den, 4) if den else None
+
+
+@dataclass
+class _Counts:
+    candidates: int = 0
+    history_ready: int = 0
+    scored: int = 0
+    forecasts: int = 0
+    forecast_error: float = 0.0
+    persistence_error: float = 0.0
+    # TN, FN, FP, TP
+    forecast_alerts: list[int] = field(default_factory=lambda: [0] * 4)
+    naive_alerts: list[int] = field(default_factory=lambda: [0] * 4)
+
+    def score(self, current: int, actual: int, projected: float | None, threshold: int) -> None:
+        self.scored += 1
+        positive = int(actual <= threshold)
+        self.naive_alerts[2 * int(current <= threshold) + positive] += 1
+        self.forecast_alerts[
+            2 * int(projected is not None and projected <= threshold) + positive
+        ] += 1
+        if projected is not None:
+            self.forecasts += 1
+            self.forecast_error += abs(actual - projected)
+            self.persistence_error += abs(actual - current)
+
+    def result(self, kind: SeriesKind) -> SeriesEvalResult:
+        def alerts(counts: list[int]) -> AlertMetrics:
+            tn, fn, fp, tp = counts
+            return AlertMetrics(
+                tp, fp, fn, tn, _ratio(tp, tp + fp), _ratio(tp, tp + fn), _ratio(fp, fp + tn)
+            )
+
+        return SeriesEvalResult(
+            series_kind=kind,
+            candidate_samples=self.candidates,
+            history_ready_samples=self.history_ready,
+            total_samples=self.scored,
+            truth_coverage=_ratio(self.scored, self.candidates),
+            forecast_samples=self.forecasts,
+            forecast_coverage=_ratio(self.forecasts, self.scored),
+            forecast_mae=_ratio(self.forecast_error, self.forecasts),
+            persistence_mae=_ratio(self.persistence_error, self.forecasts),
+            forecast_alerts=alerts(self.forecast_alerts),
+            naive_alerts=alerts(self.naive_alerts),
+        )
+
+
+@dataclass
+class _Period:
+    ticks: set[int] = field(default_factory=set)
+    scored_ticks: set[int] = field(default_factory=set)
+    candidate_stations: set[str] = field(default_factory=set)
+    scored_stations: set[str] = field(default_factory=set)
+    series: dict[SeriesKind, _Counts] = field(
+        default_factory=lambda: {kind: _Counts() for kind in _SERIES}
+    )
+
+    def summary(self) -> EvaluationPeriod:
+        return EvaluationPeriod(
+            first_tick=min(self.ticks, default=None),
+            last_tick=max(self.ticks, default=None),
+            input_ticks=len(self.ticks),
+            evaluated_ticks=len(self.scored_ticks),
+            candidate_stations=len(self.candidate_stations),
+            scored_stations=len(self.scored_stations),
+            bikes=self.series["bikes"].result("bikes"),
+            docks=self.series["docks"].result("docks"),
+        )
+
+
+@dataclass
+class _Evaluation:
+    threshold: int
+    config: DetectionConfig
+    min_as_of: int | None
+    max_as_of: int | None
+    overall: _Period = field(default_factory=_Period)
+    days: dict[str, _Period] = field(default_factory=lambda: defaultdict(_Period))
+    seen_reports: dict[str, int] = field(default_factory=dict)
+
+    def add(self, ticks: list[int], observations: Iterator[tuple]) -> None:
+        cfg = self.config
+        tz = ZoneInfo(cfg.timezone)
+        origin_ticks: dict[int, _Period] = {}
+        for tick in ticks:
+            if self.min_as_of is not None and tick < self.min_as_of:
+                continue
+            if self.max_as_of is not None and tick > self.max_as_of:
+                continue
+            day = self.days[datetime.fromtimestamp(tick, tz).date().isoformat()]
+            day.ticks.add(tick)
+            self.overall.ticks.add(tick)
+            origin_ticks[tick] = day
+
+        for station, records in groupby(observations, key=lambda row: row[0]):
+            # SQL orders by first availability. Repeated payloads keep their original value and
+            # arrival time, even when the feed republishes them at a later tick.
+            reports = [
+                _Observation(*next(same_report)[1:])
+                for _, same_report in groupby(records, key=lambda row: row[1])
+            ]
+            times = [r.reported for r in reports]
+            seen_report = self.seen_reports.get(station, 0)
+            for tick, day in origin_ticks.items():
+                lo = bisect_left(times, tick - cfg.indego_window_s)
+                hi = bisect_right(times, tick)
+                window = [r for r in reports[lo:hi] if r.available <= tick]
+                if not window:
+                    continue
+                current = window[-1]
+                if (
+                    current.reported <= seen_report
+                    or tick - current.reported > cfg.indego_freshness_s
+                ):
+                    continue
+                seen_report = current.reported
+                target = tick + cfg.indego_forecast_horizon_s
+                truth = _match_truth(reports, times, tick, target)
+                periods = (day, self.overall)
+                for kind in _SERIES:
+                    if not _open(current, kind):
+                        continue
+                    points = [(r.reported, _value(r, kind)) for r in window if _open(r, kind)]
+                    has_history = len(points) >= cfg.indego_min_reports
+                    for period in periods:
+                        period.candidate_stations.add(station)
+                        period.series[kind].candidates += 1
+                        period.series[kind].history_ready += int(has_history)
+                    if truth is None or not _open(truth, kind):
+                        continue
+                    capacity = (
+                        current.capacity if current.capacity > 0 else current.bikes + current.docks
+                    )
+                    forecast = (
+                        forecast_station_series(
+                            station,
+                            kind,
+                            points,
+                            as_of=tick,
+                            effective_capacity=capacity,
+                            config=cfg,
+                        )
+                        if has_history and capacity > 0
+                        else None
+                    )
+                    projected = forecast.projected_value if forecast else None
+                    for period in periods:
+                        period.scored_ticks.add(tick)
+                        period.scored_stations.add(station)
+                        period.series[kind].score(
+                            _value(current, kind), _value(truth, kind), projected, self.threshold
+                        )
+            self.seen_reports[station] = seen_report
+
+    def report(self, label: str, source: DataSource) -> ForecastEvalReport:
+        summary = self.overall.summary()
+        return ForecastEvalReport(
+            **vars(summary),
+            fixture_label=label,
+            source=source,
+            threshold=self.threshold,
+            horizon_s=self.config.indego_forecast_horizon_s,
+            truth_tolerance_s=MATCH_TOLERANCE_S,
+            timezone=self.config.timezone,
+            days={date: day.summary() for date, day in sorted(self.days.items())},
+        )
+
+
+def _match_truth(
+    reports: list[_Observation], times: list[int], origin: int, target: int
+) -> _Observation | None:
+    earliest = max(origin + 1, target - MATCH_TOLERANCE_S)
+    latest = target + MATCH_TOLERANCE_S
+    candidates = reports[bisect_left(times, earliest) : bisect_right(times, latest)]
+    return min(
+        (row for row in candidates if row.available <= latest),
+        key=lambda row: (abs(row.reported - target), row.reported),
+        default=None,
     )
 
 
-def _match_future(tick_ts: list[int], target: int) -> int | None:
-    """Tick closest to target within the tolerance; ties go to the earlier tick."""
-    near = [t for t in tick_ts if abs(t - target) <= MATCH_TOLERANCE_S]
-    return min(near, key=lambda t: (abs(t - target), t)) if near else None
+def _open(row: _Observation, kind: SeriesKind) -> bool:
+    return row.renting if kind == "bikes" else row.returning
+
+
+def _value(row: _Observation, kind: SeriesKind) -> int:
+    return row.bikes if kind == "bikes" else row.docks
+
+
+def _stream(con: duckdb.DuckDBPyConnection) -> Iterator[tuple]:
+    while rows := con.fetchmany(8192):
+        yield from rows
+
+
+def _add_connection(evaluation: _Evaluation, con: duckdb.DuckDBPyConnection) -> None:
+    ticks = [
+        row[0]
+        for row in con.execute("SELECT DISTINCT tick_closed_at FROM ticks ORDER BY 1").fetchall()
+    ]
+    rows = con.execute("""
+        SELECT station_id, last_reported, greatest(received_at, tick_closed_at) AS available,
+               num_bikes_available, num_docks_available, is_installed AND is_renting,
+               is_installed AND is_returning, coalesce(capacity, 0)
+        FROM station_status
+        JOIN ticks USING (tick_id)
+        LEFT JOIN station_information USING (station_id)
+        WHERE last_reported > 0 AND last_reported <= received_at
+          AND num_bikes_available >= 0 AND num_docks_available >= 0
+        ORDER BY station_id, last_reported, available, received_at, tick_id, poll_id,
+                 num_bikes_available, num_docks_available, is_installed, is_renting, is_returning
+        """)
+    evaluation.add(ticks, _stream(rows))
 
 
 def evaluate_connection(
@@ -104,105 +316,44 @@ def evaluate_connection(
     min_as_of: int | None = None,
     max_as_of: int | None = None,
 ) -> ForecastEvalReport:
-    tick_ts = [
-        r[0]
-        for r in con.execute(
-            "SELECT tick_closed_at FROM ticks ORDER BY tick_closed_at, tick_id"
-        ).fetchall()
-    ]
-    capacities = dict(
-        con.execute(
-            "SELECT station_id, capacity FROM station_information ORDER BY station_id"
-        ).fetchall()
-    )
+    evaluation = _Evaluation(threshold, config, min_as_of, max_as_of)
+    _add_connection(evaluation, con)
+    return evaluation.report(fixture_label, "unclassified")
 
-    # Per station: one row per last_reported (first received), plus the received_at of each.
-    rows_by_station: dict[str, list[_Row]] = defaultdict(list)
-    for sid, lr, bikes, docks, renting, returning, recv in con.execute(
-        "SELECT station_id, last_reported, num_bikes_available, num_docks_available, "
-        "is_renting, is_returning, received_at FROM station_status "
-        "ORDER BY station_id, last_reported, received_at"
-    ).fetchall():
-        rows = rows_by_station[sid]
-        if not rows or rows[-1][0] != lr:
-            rows.append((lr, bikes, docks, renting, returning, recv))
 
-    def visible(sid: str, at: int) -> list[_Row]:
-        return [r for r in rows_by_station[sid] if r[5] <= at]
+def _fixture_source(path: Path) -> DataSource:
+    manifest = path / "manifest.json"
+    if not manifest.is_file():
+        return "unclassified"
+    data = json.loads(manifest.read_text())
+    notes = data.get("notes") or ""
+    if notes.startswith("seed-rush-hour:"):
+        return "seeded"
+    if notes.startswith(("live:", "Live capture of ")):
+        return "observed"
+    return "unclassified"
 
-    # kind -> list of (current, actual, projected | None)
-    samples: dict[SeriesKind, list[tuple[int, int, float | None]]] = {"bikes": [], "docks": []}
-    evaluated_ticks = 0
-    for as_of in tick_ts:
-        if (min_as_of is not None and as_of < min_as_of) or (
-            max_as_of is not None and as_of > max_as_of
-        ):
-            continue
-        future = _match_future(tick_ts, as_of + config.indego_forecast_horizon_s)
-        if future is None:
-            continue
-        lo = as_of - config.indego_window_s
-        windows = {
-            sid: w
-            for sid in sorted(rows_by_station)
-            if (w := [r for r in visible(sid, as_of) if lo <= r[0] <= as_of])
-        }
-        if not windows:
-            continue
-        evaluated_ticks += 1
-        for sid, window in windows.items():
-            truth_rows = [r for r in visible(sid, future) if r[0] <= future]
-            if not truth_rows:
-                continue
-            truth = truth_rows[-1]
-            latest = window[-1]
-            cap = capacities.get(sid, 0)
-            cap = cap if cap > 0 else latest[1] + latest[2]
-            if cap <= 0:
-                continue
-            for kind, idx, flag in _SERIES:
-                if not (latest[flag] and truth[flag]):
-                    continue
-                points = [(r[0], r[idx]) for r in window if r[flag]]
-                if len(points) < config.indego_min_reports:
-                    continue
-                sf = forecast_station_series(
-                    sid, kind, points, as_of=as_of, effective_capacity=cap, config=config
-                )
-                samples[kind].append((latest[idx], truth[idx], sf.projected_value if sf else None))
 
-    def series_result(kind: SeriesKind) -> SeriesEvalResult:
-        rows = samples[kind]
-        total = len(rows)
-        fc = [(cur, act, proj) for cur, act, proj in rows if proj is not None]
-        n = len(fc)
-        return SeriesEvalResult(
-            series_kind=kind,
-            total_samples=total,
-            forecast_samples=n,
-            forecast_mae=round(sum(abs(p - a) for _, a, p in fc) / n, 4) if n else None,
-            persistence_mae=round(sum(abs(c - a) for c, a, _ in fc) / n, 4) if n else None,
-            forecast_alerts=_alerts(
-                [
-                    ((float(cur) if proj is None else proj) <= threshold, act <= threshold)
-                    for cur, act, proj in rows
-                ],
-                n / total if total else 0.0,
-            ),
-            naive_alerts=_alerts(
-                [(cur <= threshold, act <= threshold) for cur, act, _ in rows],
-                1.0 if total else 0.0,
-            ),
-        )
-
-    return ForecastEvalReport(
-        fixture_label=fixture_label,
-        threshold=threshold,
-        horizon_s=config.indego_forecast_horizon_s,
-        evaluated_ticks=evaluated_ticks,
-        bikes=series_result("bikes"),
-        docks=series_result("docks"),
-    )
+def _evaluate_fixtures(evaluation: _Evaluation, dirs: Sequence[Path]) -> ForecastEvalReport:
+    sources = {_fixture_source(path) for path in dirs}
+    if len(sources) != 1:
+        raise ValueError("run observed, seeded and unclassified inputs separately")
+    with open_connection() as con:
+        previous_end = None
+        for path in dirs:
+            load_tables_from_parquet(
+                con, path, tables=("ticks", "station_information", "station_status")
+            )
+            first, last = con.execute(
+                "SELECT min(tick_closed_at), max(tick_closed_at) FROM ticks"
+            ).fetchall()[0]
+            if first is None:
+                raise ValueError(f"capture contains no ticks: {path}")
+            if previous_end is not None and first <= previous_end:
+                raise ValueError("supply non-overlapping captures in chronological order")
+            previous_end = last
+            _add_connection(evaluation, con)
+    return evaluation.report(", ".join(path.name for path in dirs), sources.pop())
 
 
 def evaluate_fixture_dir(
@@ -213,58 +364,131 @@ def evaluate_fixture_dir(
     min_as_of: int | None = None,
     max_as_of: int | None = None,
 ) -> ForecastEvalReport:
-    con = open_connection(threads=1)
-    try:
-        load_tables_from_parquet(
-            con, fixture_dir, tables=("ticks", "station_information", "station_status")
+    evaluation = _Evaluation(threshold, config, min_as_of, max_as_of)
+    return _evaluate_fixtures(evaluation, [fixture_dir])
+
+
+def _evaluate_archive(
+    evaluation: _Evaluation, paths: Sequence[Path], *, changes_only: bool = False
+) -> ForecastEvalReport:
+    with open_connection() as con:
+        query = (
+            """
+            SELECT nuid AS station_id, epoch(timestamp)::BIGINT AS captured,
+                   epoch(try_cast(json_extract_string(extra, '$.last_updated')
+                                  AS TIMESTAMP))::BIGINT AS reported,
+                   bikes, free AS docks,
+                   try_cast(json_extract_string(extra, '$.renting') AS BOOLEAN) AS can_rent,
+                   try_cast(json_extract_string(extra, '$.returning') AS BOOLEAN) AS can_return,
+                   coalesce(try_cast(json_extract_string(extra, '$.slots') AS BIGINT), 0) AS capacity
+            FROM read_parquet(?)
+            WHERE tag = 'indego' AND timestamp IS NOT NULL
+            """
+            if changes_only
+            else """
+            SELECT station_id, floor(epoch(scraped_at_utc))::BIGINT AS captured,
+                   try_cast(json_extract_string(source_feature_json, '$.properties.last_reported')
+                            AS BIGINT) AS reported,
+                   num_bikes_available AS bikes, num_docks_available AS docks,
+                   is_installed AND is_renting AS can_rent,
+                   is_installed AND is_returning AS can_return,
+                   coalesce(capacity, 0) AS capacity
+            FROM read_parquet(?)
+            WHERE city = 'philadelphia' AND provider = 'indego' AND scraped_at_utc IS NOT NULL
+            """
         )
-        return evaluate_connection(
-            con,
-            threshold=threshold,
-            config=config,
-            fixture_label=fixture_dir.name,
-            min_as_of=min_as_of,
-            max_as_of=max_as_of,
-        )
-    finally:
-        con.close()
+        con.execute(f"CREATE TEMP TABLE snapshots AS {query}", [[str(path) for path in paths]])
+        ticks = [
+            r[0]
+            for r in con.execute("SELECT DISTINCT captured FROM snapshots ORDER BY 1").fetchall()
+        ]
+        if not ticks:
+            raise ValueError("archive contains no Philadelphia Indego capture timestamps")
+        rows = con.execute("""
+            SELECT station_id, reported, captured, bikes, docks, can_rent, can_return, capacity
+            FROM snapshots
+            WHERE station_id IS NOT NULL AND reported > 0 AND reported <= captured
+              AND bikes >= 0 AND docks >= 0 AND can_rent IS NOT NULL AND can_return IS NOT NULL
+            ORDER BY station_id, reported, captured, bikes, docks, can_rent, can_return,
+                     capacity
+            """)
+        evaluation.add(ticks, _stream(rows))
+    return evaluation.report(
+        ", ".join(path.name for path in paths), "observed-changes" if changes_only else "observed"
+    )
 
 
 def _format(report: ForecastEvalReport) -> str:
     lines = [
         (
-            f"fixture={report.fixture_label} threshold<={report.threshold} "
-            f"horizon={report.horizon_s}s evaluated_ticks={report.evaluated_ticks}"
+            f"{report.fixture_label} ({report.source}), "
+            f"{report.horizon_s}s ±{report.truth_tolerance_s}s, alerts <= {report.threshold}, "
+            f"daily breakdown in {report.timezone}"
         )
     ]
-    for s in (report.bikes, report.docks):
+    for label, period in [("overall", report), *report.days.items()]:
         lines.append(
-            f"[{s.series_kind}] samples={s.total_samples} forecast_samples={s.forecast_samples} "
-            f"forecast_mae={s.forecast_mae} persistence_mae={s.persistence_mae}"
+            f"[{label}] ticks={period.input_ticks} scored_ticks={period.evaluated_ticks} "
+            f"stations={period.candidate_stations} scored_stations={period.scored_stations}"
         )
-        for name, m in (("linear", s.forecast_alerts), ("naive", s.naive_alerts)):
+        for s in (period.bikes, period.docks):
             lines.append(
-                f"  {name:<6} tp={m.tp} fp={m.fp} fn={m.fn} tn={m.tn} "
-                f"precision={m.precision} recall={m.recall} "
-                f"false_alarm_rate={m.false_alarm_rate} coverage={m.coverage}"
+                f"  {s.series_kind}: candidates={s.candidate_samples} samples={s.total_samples} "
+                f"history_ready={s.history_ready_samples} "
+                f"truth_coverage={s.truth_coverage} forecasts={s.forecast_samples} "
+                f"forecast_coverage={s.forecast_coverage} paired_mae={s.forecast_mae} "
+                f"persistence_mae={s.persistence_mae}"
             )
+            for name, m in (("linear", s.forecast_alerts), ("persistence", s.naive_alerts)):
+                lines.append(
+                    f"    {name}: tp={m.tp} fp={m.fp} fn={m.fn} tn={m.tn} precision={m.precision} "
+                    f"recall={m.recall} false_alarm_rate={m.false_alarm_rate}"
+                )
     return "\n".join(lines)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
-    parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
+    inputs = parser.add_mutually_exclusive_group()
+    inputs.add_argument(
+        "--fixture",
+        type=Path,
+        action="append",
+        help="record_fixture.py output (repeat for chronological, disjoint captures)",
+    )
+    inputs.add_argument(
+        "--archive",
+        type=Path,
+        action="append",
+        help="local bike-sharing-history stations-v3 Parquet (repeat for several months)",
+    )
+    inputs.add_argument(
+        "--citybikes",
+        type=Path,
+        action="append",
+        help="local CityBikes count-change Parquet (repeat for several months)",
+    )
     parser.add_argument("--threshold", type=int, default=2)
-    parser.add_argument("--min-as-of", type=int, default=None)
-    parser.add_argument("--max-as-of", type=int, default=None)
+    parser.add_argument("--min-as-of", type=int, help="first origin epoch-second (inclusive)")
+    parser.add_argument("--max-as-of", type=int, help="last origin epoch-second (inclusive)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
-    report = evaluate_fixture_dir(
-        args.fixture,
-        threshold=args.threshold,
-        min_as_of=args.min_as_of,
-        max_as_of=args.max_as_of,
-    )
+    if (
+        args.min_as_of is not None
+        and args.max_as_of is not None
+        and args.min_as_of > args.max_as_of
+    ):
+        parser.error("--min-as-of must be at or before --max-as-of")
+    evaluation = _Evaluation(args.threshold, DETECTION_CONFIG, args.min_as_of, args.max_as_of)
+    try:
+        if args.archive or args.citybikes:
+            report = _evaluate_archive(
+                evaluation, args.archive or args.citybikes, changes_only=bool(args.citybikes)
+            )
+        else:
+            report = _evaluate_fixtures(evaluation, args.fixture or [DEFAULT_FIXTURE])
+    except (ValueError, OSError, duckdb.Error) as exc:
+        parser.error(str(exc))
     print(json.dumps(asdict(report), indent=2) if args.json else _format(report))
     return 0
 

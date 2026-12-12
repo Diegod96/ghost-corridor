@@ -1,4 +1,4 @@
-.PHONY: verify export-openapi export-demo deploy-demo dev-backend dev-web probe-feeds
+.PHONY: verify verify-browser export-openapi export-demo deploy-demo dev-backend dev-web probe-feeds
 
 UV := uv run --directory backend
 
@@ -9,6 +9,9 @@ verify:
 	$(UV) python -m app.export_openapi | diff -u web/openapi.json -
 	pnpm --dir web exec openapi-typescript openapi.json -o src/api/schema.d.ts --check
 	pnpm --dir web typecheck && pnpm --dir web build
+
+verify-browser:
+	pnpm --dir web test:e2e
 
 export-openapi:
 	$(UV) python -m app.export_openapi --out ../web/openapi.json

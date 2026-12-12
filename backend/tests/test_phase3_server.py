@@ -2,11 +2,12 @@
 
 Fully offline. LLM calls go to pydantic-ai `FunctionModel` (which never checks
 ALLOW_MODEL_REQUESTS); app/policy/HTTP tests use a 2-tick Parquet bundle built in tmp from the
-committed fixture, and one module-scoped group exercises the real fixtures/rush-hour-phl bundle.
+committed fixture, and one module-scoped group exercises the shipped recordings.
 """
 
 import asyncio
 import json
+import shutil
 import subprocess
 import sys
 import threading
@@ -37,6 +38,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from app import main as app_main
+from app import poller as poller_module
 from app import replay_export
 from app.config import Settings
 from app.copilot import (
@@ -64,16 +66,18 @@ from app.schemas import (
     CorridorFrame,
     FeedName,
     HealthResponse,
+    LiveHealth,
     RecordingManifest,
     RecordingsIndex,
     ShiftBrief,
     StaticPayload,
 )
-from app.tick import FEED_ORDER, FeedFetcher
+from app.tick import FEED_ORDER, FeedFetcher, TickResult
 
 BACKEND = Path(__file__).resolve().parents[1]
 REAL_FIXTURES_DIR = BACKEND.parent / "fixtures"
 REAL_ID = "rush-hour-phl"
+OBSERVED_ID = "observed-phl-2026-12-11-pm"
 REAL_MANIFEST = RecordingManifest.model_validate_json(
     (REAL_FIXTURES_DIR / REAL_ID / "manifest.json").read_text()
 )
@@ -342,11 +346,28 @@ def test_provider_503_falls_back_to_template(frame: CorridorFrame):
 
 
 def test_timeout_falls_back_to_template(frame: CorridorFrame):
-    llm = ScriptedLLM(before=lambda: asyncio.sleep(0.5))
-    t0 = time.perf_counter()
-    brief = _live_brief(_service(llm, llm_timeout_s=0.05), frame, "girard")
-    assert time.perf_counter() - t0 < 0.4
-    _assert_template(brief, frame, "girard")
+    async def scenario() -> ShiftBrief:
+        model_cancelled = asyncio.Event()
+
+        async def wait_for_cancel() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                model_cancelled.set()
+                raise
+
+        llm = ScriptedLLM(before=wait_for_cancel)
+        svc = _service(llm, llm_timeout_s=0.05)
+        async with asyncio.timeout(5.0) as guard:
+            brief = await svc.generate_brief(
+                frame, "girard", request_mode="live", frame_origin="live"
+            )
+        assert not guard.expired()
+        assert model_cancelled.is_set()
+        assert llm.calls == 1
+        return brief
+
+    _assert_template(asyncio.run(scenario()), frame, "girard")
 
 
 @pytest.mark.parametrize("word", CAUSAL_WORDS)
@@ -731,6 +752,94 @@ def test_temporary_replay_duckdb_is_closed_after_startup(
             captured[0].execute("SELECT 1")
 
 
+def _replace_station_names(recording: Path, name: str) -> None:
+    with open_connection() as con:
+        load_tables_from_parquet(con, recording, ("station_information",))
+        con.execute("UPDATE station_information SET name = ?", [name])
+        export_tables_to_parquet(con, recording, ("station_information",))
+
+
+def test_startup_bundle_is_deterministic_and_keeps_recordings_separate(
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    fixtures = tmp_path / "fixtures"
+    shutil.copytree(tiny_fixtures, fixtures)
+    other_id = "second-phl"
+    other = shutil.copytree(fixtures / TINY_ID, fixtures / "other-directory")
+    manifest_path = other / "manifest.json"
+    manifest = RecordingManifest.model_validate_json(manifest_path.read_bytes())
+    second_manifest = manifest.model_copy(update={"recording_id": other_id})
+    manifest_path.write_text(second_manifest.model_dump_json())
+    _replace_station_names(other, "Second recording station")
+
+    path = tmp_path / "startup.json"
+    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", path)
+    replay_export.export_startup_bundle(fixtures, path)
+    original = path.read_bytes()
+    replay_export.export_startup_bundle(fixtures, path)
+    assert path.read_bytes() == original
+
+    fixtures = fixtures.rename(tmp_path / "moved-fixtures")
+    recordings = replay_export.load_startup_bundle(fixtures)
+    assert recordings is not None
+    assert {rec.manifest.recording_id: rec.fixture_dir for rec in recordings} == {
+        TINY_ID: fixtures / TINY_ID,
+        other_id: fixtures / other.name,
+    }
+
+    def unexpected_connection(**_: Any) -> None:
+        pytest.fail("valid startup bundle opened a replay database")
+
+    monkeypatch.setattr(replay_export, "open_connection", unexpected_connection)
+    with TestClient(_replay_app(fixtures, default_recording_id=other_id)) as client:
+        index = RecordingsIndex.model_validate(client.get("/api/recordings").json())
+        assert index.default_recording_id == other_id
+        assert [recording.recording_id for recording in index.recordings] == [other_id, TINY_ID]
+        static = StaticPayload.model_validate(client.get("/api/static").json())
+        assert {station.name for station in static.stations} == {"Second recording station"}
+        for recording in index.recordings:
+            manifest = RecordingManifest.model_validate(client.get(recording.manifest_url).json())
+            assert [tick.tick_closed_at for tick in manifest.ticks] == TINY_TICKS
+            for tick in manifest.ticks:
+                assert tick.frame_url is not None
+                frame = CorridorFrame.model_validate(client.get(tick.frame_url).json())
+                assert frame.recording_id == recording.recording_id
+                assert frame.frame_id == f"{recording.recording_id}:{tick.tick_closed_at}"
+
+    with TestClient(_live_app(fixtures, fixtures, Clock(LIVE_T0))) as client:
+        assert client.get(f"/api/replay/{TINY_ID}/state?asOf={TINY_TICKS[-1]}").status_code == 200
+        assert client.get("/api/state").status_code == 404
+        health = HealthResponse.model_validate(client.get("/api/health").json())
+        assert health.ring_buffer_size == 0
+        assert not health.core_ready and not health.linkage_ready
+
+
+@pytest.mark.parametrize("change", ["manifest", "parquet", "corrupt bundle"])
+def test_startup_bundle_falls_back_to_current_fixtures(
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+):
+    fixtures = shutil.copytree(tiny_fixtures, tmp_path / "fixtures")
+    path = tmp_path / "startup.json"
+    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", path)
+    replay_export.export_startup_bundle(fixtures, path)
+    if change == "manifest":
+        manifest = fixtures / TINY_ID / "manifest.json"
+        manifest.write_bytes(manifest.read_bytes().replace(b"Tiny PHL", b"New  PHL"))
+    elif change == "parquet":
+        _replace_station_names(fixtures / TINY_ID, "Updated station")
+    else:
+        path.write_text("{")
+
+    with TestClient(_replay_app(fixtures)) as client:
+        assert replay_export.load_startup_bundle(fixtures) is None
+        assert client.get(f"/api/replay/{TINY_ID}/state?asOf={TINY_TICKS[-1]}").status_code == 200
+        if change == "manifest":
+            assert client.get(f"/api/replay/{TINY_ID}/manifest").json()["label"] == "New  PHL"
+        elif change == "parquet":
+            static = StaticPayload.model_validate(client.get("/api/static").json())
+            assert {station.name for station in static.stations} == {"Updated station"}
+
+
 def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFrame]):
     with TestClient(_replay_app(tiny_fixtures)) as client:
         index = RecordingsIndex.model_validate(client.get("/api/recordings").json())
@@ -745,7 +854,8 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
         manifest = RecordingManifest.model_validate(
             client.get(f"/api/replay/{TINY_ID}/manifest").json()
         )
-        assert manifest.static_url == "/api/static"
+        assert manifest.static_url == f"/api/replay/{TINY_ID}/static"
+        assert client.get(manifest.static_url).json() == static.json()
         assert [t.tick_closed_at for t in manifest.ticks] == TINY_TICKS
         for tick, f in zip(manifest.ticks, tiny_frames, strict=True):
             assert tick.frame_id == f.frame_id
@@ -756,6 +866,7 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
 
         for url in (
             "/api/replay/nope/manifest",
+            "/api/replay/nope/static",
             "/api/replay/nope/state?asOf=1",
             f"/api/replay/{TINY_ID}/state?asOf=12345",
         ):
@@ -766,10 +877,11 @@ def test_replay_http_endpoints(tiny_fixtures: Path, tiny_frames: list[CorridorFr
         health = HealthResponse.model_validate(client.get("/api/health").json())
         assert (health.mode, health.ring_buffer_size) == ("replay", 0)
         assert health.core_ready == tiny_frames[-1].core_ready
+        assert health.live is None
 
 
 def test_live_startup_serves_before_static_bootstrap_finishes(
-    tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch
+    tiny_fixtures: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     started, cancelled = threading.Event(), threading.Event()
 
@@ -782,15 +894,49 @@ def test_live_startup_serves_before_static_bootstrap_finishes(
             raise
 
     monkeypatch.setattr(app_main, "default_static_initializer", pending_initializer)
-    settings = Settings(mode="live", fixtures_dir=tiny_fixtures, default_recording_id=TINY_ID)
-    app = create_app(settings, start_poller=False)
+    clock = Clock(LIVE_T0)
+    shutil.copytree(tiny_fixtures / TINY_ID, tmp_path / "different-directory-name")
+    settings = Settings(mode="live", fixtures_dir=tmp_path, default_recording_id="missing")
+    app = create_app(settings, fetchers=_failing_fetchers(clock), clock=clock)
     with TestClient(app) as client:
         assert started.wait(5)
-        assert client.get("/api/health").status_code == 200
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["live"]["poller_status"] == "starting"
+        assert health.json()["live"]["ready"] is False
         static = client.get("/api/static")
-        assert static.status_code == 200  # seeded from the fixture
+        assert static.status_code == 200  # seeded from the resolved default fixture
         assert StaticPayload.model_validate(static.json()).stops
+        deadline = time.monotonic() + 5
+        while (state := client.get("/api/state")).status_code == 404:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        assert state.json()["frame_id"] == f"live:{LIVE_T0}"
     assert cancelled.is_set()
+
+
+def test_live_server_serves_static_geometry_per_replay_recording(
+    tiny_fixtures: Path, tmp_path: Path
+):
+    shutil.copytree(tiny_fixtures / TINY_ID, tmp_path / TINY_ID)
+    other = tmp_path / "other"
+    with open_connection() as con:
+        load_tables_from_parquet(con, tmp_path / TINY_ID)
+        con.execute("UPDATE station_information SET name = 'Other recording station'")
+        export_tables_to_parquet(con, other)
+    manifest = RecordingManifest.model_validate_json(
+        (tmp_path / TINY_ID / "manifest.json").read_text()
+    ).model_copy(update={"recording_id": "other"})
+    (other / "manifest.json").write_text(manifest.model_dump_json())
+
+    app = _live_app(tmp_path, tiny_fixtures, Clock(LIVE_T0))
+    with TestClient(app) as client:
+        live = client.get("/api/static").json()
+        other_static_url = client.get("/api/replay/other/manifest").json()["static_url"]
+        other_payload = StaticPayload.model_validate(client.get(other_static_url).json())
+        assert client.get(f"/api/replay/{TINY_ID}/static").json() == live
+        assert {station.name for station in other_payload.stations} == {"Other recording station"}
+        assert all(station["name"] != "Other recording station" for station in live["stations"])
 
 
 def test_live_state_etag_and_304(empty_fixtures: Path, tiny_fixtures: Path):
@@ -820,6 +966,144 @@ def test_live_state_etag_and_304(empty_fixtures: Path, tiny_fixtures: Path):
             fresh = await client.get("/api/state", headers={"If-None-Match": etag})
             assert fresh.status_code == 200
             assert fresh.headers["etag"] == f'"{second.frame_id}"' != etag
+
+    asyncio.run(scenario())
+
+
+async def _live_health(client: httpx.AsyncClient) -> LiveHealth:
+    response = await client.get("/api/health")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    health = HealthResponse.model_validate(response.json())
+    assert health.status == "ok" and health.live is not None
+    return health.live
+
+
+def test_live_health_ages_between_ticks_and_recovers(
+    empty_fixtures: Path, tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch
+):
+    clock = Clock(LIVE_T0)
+    app = _live_app(empty_fixtures, tiny_fixtures, clock, poll_interval_s=30, feed_timeout_s=5)
+    tick = poller_module.run_tick
+
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def delayed_tick(*args: Any, **kwargs: Any) -> TickResult:
+        entered.set()
+        await release.wait()
+        return await tick(*args, **kwargs)
+
+    async def scenario() -> None:
+        async with serving(app), client_for(app) as client:
+            initial = await _live_health(client)
+            assert (initial.poller_status, initial.frame_status, initial.ready) == (
+                "starting",
+                "waiting",
+                False,
+            )
+            assert initial.last_attempt_at is initial.last_success_at is initial.frame_age_s is None
+            assert initial.stale_after_s == 65
+            clock.t += 65
+            stalled = await _live_health(client)
+            assert (stalled.poller_status, stalled.frame_status, stalled.ready) == (
+                "stalled",
+                "waiting",
+                False,
+            )
+
+            first = await _tick(app, clock)
+            # A published frame can contain degraded upstream feeds while the poller is healthy.
+            assert all(feed.status == "degraded" for feed in first.feed_health.values())
+            clock.t = first.as_of + 64
+            fresh = await _live_health(client)
+            assert (fresh.poller_status, fresh.frame_status, fresh.ready) == (
+                "healthy",
+                "fresh",
+                True,
+            )
+            assert (
+                fresh.last_attempt_at == fresh.last_success_at == fresh.frame_as_of == first.as_of
+            )
+            assert fresh.frame_age_s == 64
+
+            poller = runtime_of(app).poller
+            assert poller is not None
+            monkeypatch.setattr(poller_module, "run_tick", delayed_tick)
+            pending = asyncio.create_task(poller.poll_once())
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                clock.t += 1
+                stale = await _live_health(client)
+                assert (stale.poller_status, stale.frame_status, stale.ready) == (
+                    "stalled",
+                    "stale",
+                    False,
+                )
+                assert stale.frame_age_s == 65 and stale.last_attempt_at == clock.t - 1
+                cached_headers = {"If-None-Match": f'"{first.frame_id}"'}
+                assert (await client.get("/api/state", headers=cached_headers)).status_code == 304
+            finally:
+                release.set()
+                second = await pending
+            assert second is not None
+            recovered = await _live_health(client)
+            assert recovered.ready and recovered.frame_as_of == second.as_of
+            assert recovered.last_success_at == second.as_of and recovered.consecutive_failures == 0
+            state = await client.get("/api/state", headers=cached_headers)
+            assert state.status_code == 200 and state.json()["frame_id"] == second.frame_id
+
+            await poller.stop()
+            stopped = await _live_health(client)
+            assert (stopped.poller_status, stopped.frame_status, stopped.ready) == (
+                "stopped",
+                "fresh",
+                False,
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("has_frame", [False, True])
+def test_live_health_counts_poll_errors_until_publication(
+    empty_fixtures: Path, tiny_fixtures: Path, monkeypatch: pytest.MonkeyPatch, has_frame: bool
+):
+    clock = Clock(LIVE_T0)
+    app = _live_app(empty_fixtures, tiny_fixtures, clock)
+
+    def fail_detection(*_args: Any, **_kwargs: Any) -> CorridorFrame:
+        raise RuntimeError("test detector failure")
+
+    async def scenario() -> None:
+        async with serving(app), client_for(app) as client:
+            first = await _tick(app, clock) if has_frame else None
+            poller = runtime_of(app).poller
+            assert poller is not None
+            with monkeypatch.context() as patch:
+                patch.setattr(poller_module, "compute_frame", fail_detection)
+                for attempt in (1, 2):
+                    with pytest.raises(RuntimeError, match="test detector failure"):
+                        await poller.poll_once()
+                    health = await _live_health(client)
+                    assert health.consecutive_failures == attempt
+                    assert health.last_attempt_at == clock.t
+                    assert health.last_success_at == (first.as_of if first else None)
+                    if attempt == 1:
+                        assert health.poller_status == ("healthy" if has_frame else "starting")
+                    clock.t += 60
+
+            assert health.poller_status == "failing" and not health.ready
+            assert health.frame_status == ("fresh" if has_frame else "waiting")
+            state = await client.get("/api/state")
+            if first is None:
+                assert state.status_code == 404
+            else:
+                assert state.json()["frame_id"] == first.frame_id
+
+            frame = await poller.poll_once()
+            assert frame is not None
+            recovered = await _live_health(client)
+            assert recovered.poller_status == "healthy" and recovered.ready
+            assert recovered.consecutive_failures == 0 and recovered.last_success_at == frame.as_of
 
     asyncio.run(scenario())
 
@@ -1021,9 +1305,12 @@ def canonical_real() -> tuple[StaticPayload, dict[int, CorridorFrame]]:
 
 
 @pytest.fixture(scope="module")
-def real_replay_client() -> Iterator[TestClient]:
+def real_replay_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    startup_path = tmp_path_factory.mktemp("startup") / "replay.json"
+    replay_export.export_startup_bundle(REAL_FIXTURES_DIR, startup_path)
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(models, "ALLOW_MODEL_REQUESTS", models.ALLOW_MODEL_REQUESTS)
+        mp.setattr(replay_export, "STARTUP_BUNDLE_PATH", startup_path)
         app = create_app(Settings(mode="replay", fixtures_dir=REAL_FIXTURES_DIR))
         with TestClient(app) as client:
             yield client
@@ -1034,21 +1321,25 @@ def test_export_paths_and_urls_are_colon_free(exported: tuple[Path, RecordingsIn
     files = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
     assert files and all(":" not in f for f in files)
 
-    expected = {"index.json", f"{REAL_ID}/manifest.json", f"{REAL_ID}/static.json"}
     index_json = json.loads((out / "index.json").read_text())
     assert index_json == index.model_dump(mode="json")
     assert index_json["default_recording_id"] == REAL_ID
-    urls = [r["manifest_url"] for r in index_json["recordings"]]
-    assert urls == [f"/demo/{REAL_ID}/manifest.json"]
+    assert {OBSERVED_ID, REAL_ID} <= {r.recording_id for r in index.recordings}
 
-    manifest = RecordingManifest.model_validate_json((out / REAL_ID / "manifest.json").read_text())
-    urls.append(manifest.static_url or "")
-    for tick in manifest.ticks:
-        assert tick.frame_url is not None
-        urls.append(tick.frame_url)
-        urls.extend(tick.brief_urls.values())
+    urls = []
+    for recording in index.recordings:
+        rec_id = recording.recording_id
+        assert recording.manifest_url == f"/demo/{rec_id}/manifest.json"
+        manifest = RecordingManifest.model_validate_json((out / rec_id / "manifest.json").read_text())
+        assert manifest.recording_id == rec_id
+        assert manifest.static_url is not None
+        urls.extend([recording.manifest_url, manifest.static_url])
+        for tick in manifest.ticks:
+            assert tick.frame_url is not None
+            urls.append(tick.frame_url)
+            urls.extend(tick.brief_urls.values())
     assert all(u.startswith("/demo/") and ":" not in u for u in urls)
-    expected |= {u.removeprefix("/demo/") for u in urls}
+    expected = {"index.json", *(u.removeprefix("/demo/") for u in urls)}
     assert set(files) == expected  # every URL resolves to a file, and nothing else is written
 
 
@@ -1072,21 +1363,28 @@ def test_export_is_byte_identical_to_independent_computation(
             assert brief_text == canonical(build_template_brief(frame, cid))
 
 
+@pytest.mark.parametrize("recording_id", [REAL_ID, OBSERVED_ID])
 def test_replay_api_matches_static_export(
-    exported: tuple[Path, RecordingsIndex], real_replay_client: TestClient
+    exported: tuple[Path, RecordingsIndex], real_replay_client: TestClient, recording_id: str
 ):
     out, _ = exported
-    rec = out / REAL_ID
+    rec = out / recording_id
     client = real_replay_client
-    assert canonical(client.get("/api/static").json()) == (rec / "static.json").read_text()
+    assert client.get("/api/recordings").json()["default_recording_id"] == REAL_ID
+    api_manifest = RecordingManifest.model_validate(
+        client.get(f"/api/replay/{recording_id}/manifest").json()
+    )
+    assert api_manifest.static_url is not None
+    assert canonical(client.get(api_manifest.static_url).json()) == (rec / "static.json").read_text()
     manifest = RecordingManifest.model_validate_json((rec / "manifest.json").read_text())
+    assert api_manifest.label == manifest.label
     for tick in manifest.ticks:
         t = tick.tick_closed_at
-        resp = client.get(f"/api/replay/{REAL_ID}/state", params={"asOf": t})
+        resp = client.get(f"/api/replay/{recording_id}/state", params={"asOf": t})
         assert canonical(resp.json()) == (rec / "frames" / f"{t}.json").read_text()
         for cid in tick.brief_urls:
             body = {"mode": "replay", "frame_id": tick.frame_id, "corridor_id": cid}
-            brief = client.post("/api/brief", json={**body, "recording_id": REAL_ID})
+            brief = client.post("/api/brief", json={**body, "recording_id": recording_id})
             assert brief.status_code == 200
             assert canonical(brief.json()) == (rec / "briefs" / str(t) / f"{cid}.json").read_text()
 
