@@ -1,5 +1,6 @@
+import { CORRIDOR_COLORS, CORRIDOR_FALLBACK_COLOR } from "./colors";
 import type { ExpressionSpecification, GeoJSONSource, LayerSpecification, Map } from "maplibre-gl";
-import type { CorridorFrame, EvidenceKind, EvidenceRecord, StaticPayload } from "../api/client";
+import type { CorridorFrame, EvidenceRecord, StaticPayload } from "../api/client";
 
 // maplibre-gl doesn't re-export the style-spec types, so derive it from setStyle.
 export type StyleSpecification = Exclude<Parameters<Map["setStyle"]>[0], string | null>;
@@ -19,76 +20,29 @@ export interface FeatureCollection {
 }
 type LngLat = [number, number];
 
-/** Distinct, high-contrast stroke per Philadelphia corridor. */
-export const CORRIDOR_COLORS: Record<string, string> = {
-  "market-chestnut": "#2563eb",
-  broad: "#0d9488",
-  girard: "#d97706",
-  "spruce-pine": "#7c3aed",
-};
-export const CORRIDOR_FALLBACK_COLOR = "#64748b";
-
-export function corridorColor(corridorId: string | null | undefined): string {
-  return (corridorId && CORRIDOR_COLORS[corridorId]) || CORRIDOR_FALLBACK_COLOR;
-}
-
-/** Kinds drawn as HTML markers ("Expected here" / "Announced canceled") instead of filled GL dots. */
-export const EXPECTED_KINDS: ReadonlySet<EvidenceKind> = new Set(["suspected_ghost", "prediction_available_gps_missing"]);
-export const CANCELED_KINDS: ReadonlySet<EvidenceKind> = new Set(["canceled"]);
-
-export const EVIDENCE_COLORS: Record<EvidenceKind, string> = {
-  suspected_ghost: "#64748b",
-  prediction_available_gps_missing: "#64748b",
-  canceled: "#991b1b",
-  late: "#f59e0b",
-  late_block_start: "#f59e0b",
-  stalled: "#dc2626",
-  bunching: "#db2777",
-  dock_starvation: "#dc2626",
-  dock_overflow: "#4f46e5",
-  coincident_pressure: "#ea580c",
-};
-
-export const EVIDENCE_LABELS: Record<EvidenceKind, string> = {
-  suspected_ghost: "Expected here",
-  prediction_available_gps_missing: "Expected here",
-  canceled: "Announced canceled",
-  late: "Late",
-  late_block_start: "Late block start",
-  stalled: "Stalled",
-  bunching: "Bunched",
-  dock_starvation: "Dock starvation",
-  dock_overflow: "Dock overflow",
-  coincident_pressure: "Coincident pressure",
-};
-
 export type StationPressure = "starvation" | "overflow" | "coincident" | "normal";
 
 export const PRESSURE_COLORS: Record<StationPressure, string> = {
-  normal: "#0ea5e9",
+  normal: "#22b9c8",
   starvation: "#dc2626",
   overflow: "#4f46e5",
   coincident: "#ea580c",
 };
 
 const PALETTE = {
-  dark: { bg: "#11161d", casing: "#05070a", stop: "#94a3b8", stroke: "#11161d", ring: "#facc15" },
-  light: { bg: "#f3f1ec", casing: "#ffffff", stop: "#475569", stroke: "#ffffff", ring: "#1d4ed8" },
+  dark: { bg: "#101722", casing: "#080c13", stop: "#f1f5ff", stroke: "#11161d" },
+  light: { bg: "#edf2f8", casing: "#ffffff", stop: "#334166", stroke: "#ffffff" },
 } as const;
 
 export const SOURCE_IDS = {
   corridors: "gc-corridors",
   stops: "gc-stops",
   stations: "gc-stations",
-  evidence: "gc-evidence",
 } as const;
-
-export const EVIDENCE_CIRCLE_LAYER = "gc-evidence-circle";
 
 export interface OverlayOptions {
   activeCorridor?: string | null;
   frame?: CorridorFrame | null;
-  selectedId?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -214,40 +168,14 @@ export function resolveEvidenceCoords(ev: EvidenceRecord, staticPayload: StaticP
   return null;
 }
 
-export function buildEvidenceGeoJson(
-  evidence: EvidenceRecord[],
-  staticPayload: StaticPayload | null,
-  selectedId?: string | null,
-): FeatureCollection {
-  const features: Feature[] = [];
-  for (const ev of evidence) {
-    const coords = resolveEvidenceCoords(ev, staticPayload);
-    if (!coords) continue;
-    features.push({
-      type: "Feature",
-      properties: {
-        evidence_id: ev.evidence_id,
-        kind: ev.kind,
-        severity: ev.severity,
-        corridor_id: ev.corridor_id,
-        summary: ev.summary,
-        selected: ev.evidence_id === selectedId,
-      },
-      geometry: { type: "Point", coordinates: coords },
-    });
-  }
-  return { type: "FeatureCollection", features };
-}
-
-/** [west, south, east, north] around one corridor's geometry, or null. */
-export function corridorBounds(staticPayload: StaticPayload | null, corridorId: string): [number, number, number, number] | null {
-  const corridor = staticPayload?.corridors.find((c) => c.corridor_id === corridorId);
-  if (!corridor) return null;
+/** [west, south, east, north] around the visible corridor lines, or null. */
+export function corridorBounds(staticPayload: StaticPayload | null, corridorId: string | null): [number, number, number, number] | null {
+  const lines = staticPayload?.corridors.filter((c) => !corridorId || c.corridor_id === corridorId) ?? [];
   let w = Infinity;
   let s = Infinity;
   let e = -Infinity;
   let n = -Infinity;
-  for (const coord of corridor.coordinates) {
+  for (const coord of lines.flatMap((line) => line.coordinates)) {
     const ll = toLngLat(coord);
     if (!ll) continue;
     w = Math.min(w, ll[0]);
@@ -269,18 +197,10 @@ function overlayData(staticPayload: StaticPayload | null, opts: OverlayOptions =
     [SOURCE_IDS.corridors]: buildCorridorsGeoJson(staticPayload, active),
     [SOURCE_IDS.stops]: buildStopsGeoJson(staticPayload, active),
     [SOURCE_IDS.stations]: buildStationsGeoJson(staticPayload, frame, active),
-    [SOURCE_IDS.evidence]: buildEvidenceGeoJson(filterEvidence(frame?.evidence, active), staticPayload, opts.selectedId),
   };
 }
 
 const isActive: ExpressionSpecification = ["==", ["get", "active"], true];
-const isSelected: ExpressionSpecification = ["==", ["get", "selected"], true];
-const isMarkerKind: ExpressionSpecification = [
-  "in",
-  ["get", "kind"],
-  ["literal", [...EXPECTED_KINDS, ...CANCELED_KINDS]],
-];
-
 function matchColor(prop: string, colors: Record<string, string>, fallback: string): ExpressionSpecification {
   return ["match", ["get", prop], ...Object.entries(colors).flat(), fallback] as unknown as ExpressionSpecification;
 }
@@ -289,7 +209,6 @@ const zoomWidth = (lo: number, hi: number): ExpressionSpecification => ["interpo
 
 function overlayLayers(theme: MapTheme): LayerSpecification[] {
   const p = PALETTE[theme];
-  const severityRadius: ExpressionSpecification = ["match", ["get", "severity"], "high", 9, "medium", 7.5, 6];
   return [
     {
       id: "gc-corridors-casing",
@@ -298,7 +217,7 @@ function overlayLayers(theme: MapTheme): LayerSpecification[] {
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": p.casing,
-        "line-width": zoomWidth(4, 11),
+        "line-width": zoomWidth(6, 13),
         "line-opacity": ["case", isActive, 0.85, 0.25],
       },
     },
@@ -309,7 +228,7 @@ function overlayLayers(theme: MapTheme): LayerSpecification[] {
       layout: { "line-cap": "round", "line-join": "round" },
       paint: {
         "line-color": matchColor("corridor_id", CORRIDOR_COLORS, CORRIDOR_FALLBACK_COLOR),
-        "line-width": zoomWidth(2.5, 7),
+        "line-width": zoomWidth(4, 9),
         "line-opacity": ["case", isActive, 1, 0.25],
       },
     },
@@ -318,7 +237,7 @@ function overlayLayers(theme: MapTheme): LayerSpecification[] {
       type: "circle",
       source: SOURCE_IDS.stops,
       paint: {
-        "circle-radius": zoomWidth(1.5, 4),
+        "circle-radius": zoomWidth(1, 4),
         "circle-color": p.stop,
         "circle-opacity": ["case", isActive, 0.8, 0.2],
         "circle-stroke-width": 0.5,
@@ -331,38 +250,13 @@ function overlayLayers(theme: MapTheme): LayerSpecification[] {
       type: "circle",
       source: SOURCE_IDS.stations,
       paint: {
-        "circle-radius": zoomWidth(3, 7),
+        "circle-radius": zoomWidth(1.5, 5),
         "circle-color": matchColor("pressure", PRESSURE_COLORS, PRESSURE_COLORS.normal),
-        "circle-opacity": ["case", isActive, 0.95, 0.25],
-        "circle-stroke-width": 1.5,
+        "circle-opacity": ["case", isActive, 0.72, 0.13],
+        "circle-stroke-width": 0.8,
         "circle-stroke-color": p.stroke,
         "circle-stroke-opacity": ["case", isActive, 1, 0.25],
         "circle-pitch-alignment": "map",
-      },
-    },
-    {
-      id: "gc-evidence-halo",
-      type: "circle",
-      source: SOURCE_IDS.evidence,
-      filter: ["any", isSelected, ["!", isMarkerKind]],
-      paint: {
-        "circle-radius": ["case", isSelected, 18, ["+", severityRadius, 6]],
-        "circle-color": matchColor("kind", EVIDENCE_COLORS, CORRIDOR_FALLBACK_COLOR),
-        "circle-opacity": ["case", isSelected, 0.12, 0.22],
-        "circle-stroke-width": ["case", isSelected, 3, 0],
-        "circle-stroke-color": p.ring,
-      },
-    },
-    {
-      id: EVIDENCE_CIRCLE_LAYER,
-      type: "circle",
-      source: SOURCE_IDS.evidence,
-      filter: ["!", isMarkerKind],
-      paint: {
-        "circle-radius": severityRadius,
-        "circle-color": matchColor("kind", EVIDENCE_COLORS, CORRIDOR_FALLBACK_COLOR),
-        "circle-stroke-width": ["case", isSelected, 3, 1.5],
-        "circle-stroke-color": ["case", isSelected, p.ring, p.stroke],
       },
     },
   ];

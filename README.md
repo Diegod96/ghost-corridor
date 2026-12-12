@@ -9,7 +9,9 @@ A Philadelphia transit operations workbench that tracks SEPTA bus feeds (GTFS st
 
 **▶ [Try the Interactive Rush-Hour Replay (No Sign-In)](https://ghost-corridor-demo.clutch-court.workers.dev)**
 
-The replay simulates SEPTA vehicle positions and trip updates from the published weekday bus schedule. It uses a snapshot of Indego station data as its baseline and scripts the bus incidents and changes in dock availability shown below.
+The **Seeded demo** simulates SEPTA vehicle positions and trip updates from the published weekday bus schedule. It uses a snapshot of Indego station data as its baseline and scripts the bus incidents and changes in dock availability shown below.
+
+In Replay, open the recording picker beside Live and choose **Observed recording** for the [December 11 evening capture](docs/observed-replay.md). Select a numbered pin repeatedly to cycle through nearby reports. The incident list also includes reports without map locations. Open a handoff brief and select a citation to return to its recorded time and evidence.
 
 For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev/?mode=live), which polls SEPTA and Indego every 60 seconds.
 
@@ -96,7 +98,7 @@ make verify-browser
 
 On a fresh Linux machine, add `--with-deps` to the install command to include system libraries. The `verify` workflow runs both checks on pull requests to `develop` and `main`.
 
-Playwright builds both modes and starts its own loopback servers on ports `41773` and `41774`. Static replay uses the production exporter and checked-in Philadelphia recording. Live browser tests use scripted local API responses and a virtual clock for polling. The suite blocks public requests and forces Chromium's WebGL fallback so it can run without feeds, map tiles, a GPU, or provider credentials.
+Playwright builds both modes and starts its own loopback servers on ports `41773` and `41774`. Static replay uses the production exporter and both checked-in Philadelphia recordings. Live browser tests use scripted local API responses and a virtual clock for polling. The suite blocks public requests. Most tests force the WebGL fallback, and the map interaction test uses Chromium’s software renderer. Neither requires live feeds, external tiles, a GPU, or provider credentials.
 
 To run one project, use `pnpm --dir web test:e2e --project static-replay` or replace `static-replay` with `live-ui`. Failure screenshots and traces are saved under `web/test-results/` and uploaded by CI. Open a trace with `pnpm exec playwright show-trace` from `web/`, passing the path to the trace ZIP.
 

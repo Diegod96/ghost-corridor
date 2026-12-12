@@ -1,141 +1,116 @@
-import { useEffect, useMemo, useRef } from "react";
-import type { components } from "../api/schema";
+import { useEffect, useRef, type RefObject } from "react";
+import type { CorridorFrame, EvidenceKind, EvidenceRecord } from "../api/client";
 import { EVIDENCE_KIND_META } from "../lib/time";
+import { corridorColor } from "../map/colors";
+import { Icon } from "./Icon";
 
-type CorridorFrame = components["schemas"]["CorridorFrame"];
-type EvidenceRecord = components["schemas"]["EvidenceRecord"];
-
-export interface IncidentFeedProps {
+interface IncidentFeedProps {
   frame: CorridorFrame | null;
   activeCorridor: string | null;
   selectedId: string | null;
   corridorNames: Record<string, string>;
   onSelectEvidence: (evidenceId: string | null) => void;
   onSelectCorridor: (corridorId: string | null) => void;
+  kind: EvidenceKind | "";
+  onKindChange: (kind: EvidenceKind | "") => void;
+  pendingCitation: RefObject<string | null>;
+  hidden: boolean;
 }
 
-function associativeNote(ev: EvidenceRecord): string {
-  if (/^dock availability/i.test(ev.summary)) {
-    return "Associated with service gap — dock availability fell during the same service gap";
-  }
-  return "Associated with service gap — bike availability fell during the same service gap";
-}
-
-function isAssociative(ev: EvidenceRecord): boolean {
-  return ev.kind === "coincident_pressure" || ev.relationship === "associated_with";
-}
-
-function formatMetric(value: number, unit: string | null | undefined): string {
-  const rounded = Number.isInteger(value) ? String(value) : value.toFixed(1);
-  return unit ? `${rounded} ${unit}` : rounded;
+function IncidentDetails({ ev }: { ev: EvidenceRecord }) {
+  const metric = ev.metric_value;
+  return (
+    <span className="incident-details">
+      {ev.relationship === "associated_with" && <span>Associated with a service gap. Cause unconfirmed.</span>}
+      {ev.trip_id && <span>Trip {ev.trip_id}</span>}
+      {ev.stop_id && <span>Stop {ev.stop_id}</span>}
+      {ev.station_id && <span>Station {ev.station_id}</span>}
+      {metric != null && <span>{Number.isInteger(metric) ? metric : metric.toFixed(1)} {ev.metric_unit}</span>}
+      <code>{ev.evidence_id}</code>
+    </span>
+  );
 }
 
 export function IncidentFeed({
-  frame,
-  activeCorridor,
-  selectedId,
-  corridorNames,
-  onSelectEvidence,
-  onSelectCorridor,
+  frame, activeCorridor, selectedId, corridorNames, onSelectEvidence, onSelectCorridor, kind, onKindChange, pendingCitation, hidden,
 }: IncidentFeedProps) {
-  const cardRefs = useRef(new Map<string, HTMLLIElement>());
-
-  const incidents = useMemo(() => {
-    const evidence = frame?.evidence ?? [];
-    return activeCorridor ? evidence.filter((ev) => ev.corridor_id === activeCorridor) : evidence;
-  }, [frame, activeCorridor]);
+  const list = useRef<HTMLUListElement>(null);
+  const selection = useRef<HTMLButtonElement>(null);
+  const scoped = (frame?.evidence ?? []).filter((ev) => !activeCorridor || ev.corridor_id === activeCorridor);
+  const incidents = kind ? scoped.filter((ev) => ev.kind === kind) : scoped;
+  const selected = incidents.find((ev) => ev.evidence_id === selectedId);
+  const unmapped = incidents.filter((ev) => ev.corridor_id === "citywide" && ev.lat == null && !ev.stop_id).length;
 
   useEffect(() => {
-    if (!selectedId) return;
-    cardRefs.current.get(selectedId)?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, [selectedId, incidents]);
-
-  const corridorName = (id: string) => corridorNames[id] ?? id;
+    if (hidden) return;
+    if (selection.current) {
+      if (pendingCitation.current === selectedId) {
+        selection.current.focus({ preventScroll: true });
+        pendingCitation.current = null;
+      }
+      selection.current.scrollIntoView({ block: "nearest" });
+    } else if (list.current) list.current.scrollTop = 0;
+  }, [selectedId, selected?.evidence_id, activeCorridor, kind, hidden, pendingCitation]);
 
   return (
-    <section className="incident-feed" aria-label="Incident feed">
+    <section className="incident-feed" aria-label="Incident feed" hidden={hidden}>
       <header className="incident-feed-header">
-        <h2>Incidents ({incidents.length})</h2>
-        {activeCorridor ? (
-          <span className="incident-filter-pill">
-            {corridorName(activeCorridor)}
-            <button type="button" aria-label="Clear corridor filter" onClick={() => onSelectCorridor(null)}>
-              ×
-            </button>
-          </span>
-        ) : null}
+        <div>
+          <h2>Incidents {frame && <span>{incidents.length}</span>}</h2>
+          {unmapped > 0 && <small>{unmapped} without a map location</small>}
+        </div>
+        <label className="kind-filter" data-filtered={!!kind}>
+          <Icon name="filter" size={16} />
+          <span>{kind ? EVIDENCE_KIND_META[kind].label : "Filter"}</span>
+          <Icon name="down" size={15} />
+          <select id="incident-filter" aria-label="Filter by incident type" value={kind} onChange={(e) => onKindChange(e.target.value as EvidenceKind | "")}>
+            <option value="">All incident types</option>
+            {Object.entries(EVIDENCE_KIND_META).map(([value, { label }]) => (
+              <option key={value} value={value}>{label} ({scoped.filter((ev) => ev.kind === value).length})</option>
+            ))}
+          </select>
+        </label>
       </header>
-
-      {incidents.length === 0 ? (
+      {activeCorridor && (
+        <button className="clear-filter" aria-label="Clear corridor filter" onClick={() => onSelectCorridor(null)}>
+          {corridorNames[activeCorridor] ?? activeCorridor} <Icon name="close" size={15} />
+        </button>
+      )}
+      {frame && selectedId && !selected && (
+        <button className="clear-filter" onClick={() => onSelectEvidence(null)}>
+          Selection outside this view · Clear <Icon name="close" size={15} />
+        </button>
+      )}
+      {!incidents.length ? (
         <p className="incident-empty" role="status">
-          {frame === null
-            ? "Awaiting frame..."
-            : activeCorridor
-              ? `No active incidents on ${corridorName(activeCorridor)}.`
-              : "No active incidents in this frame."}
+          {!frame ? "Awaiting frame…" : kind ? "No incidents match this filter." : "No active incidents in this view."}
         </p>
       ) : (
-        <ul className="incident-list">
+        <ul className="incident-list" ref={list}>
           {incidents.map((ev) => {
             const meta = EVIDENCE_KIND_META[ev.kind];
-            const isSelected = ev.evidence_id === selectedId;
-            const toggle = () => onSelectEvidence(isSelected ? null : ev.evidence_id);
+            const isSelected = ev === selected;
             return (
-              <li
-                key={ev.evidence_id}
-                ref={(node) => {
-                  if (node) cardRefs.current.set(ev.evidence_id, node);
-                  else cardRefs.current.delete(ev.evidence_id);
-                }}
-                className="incident-card"
-                data-selected={isSelected || undefined}
-                data-category={meta.category}
-                data-severity={ev.severity}
-                onClick={toggle}
-              >
-                <div className="incident-card-head">
-                  <span className="incident-kind" data-category={meta.category} title={meta.label}>
-                    {meta.label}
-                  </span>
-                  <span className="incident-severity" data-severity={ev.severity}>
-                    {ev.severity}
-                  </span>
-                  <button
-                    type="button"
-                    className="evidence-chip"
-                    data-evidence-id={ev.evidence_id}
-                    aria-pressed={isSelected}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      toggle();
-                    }}
-                  >
-                    {ev.evidence_id}
-                  </button>
-                </div>
-
-                <p className="incident-summary">{ev.summary}</p>
-
-                {isAssociative(ev) ? (
-                  <p className="incident-associative" data-relationship="associated_with">
-                    <span className="incident-relationship-badge">associated_with</span> {associativeNote(ev)}
-                  </p>
-                ) : null}
-
-                <div className="incident-meta">
-                  <span className="incident-chip" data-chip="corridor">
-                    {corridorName(ev.corridor_id)}
-                  </span>
-                  {ev.route_id ? <span className="incident-chip">Route {ev.route_id}</span> : null}
-                  {ev.trip_id ? <span className="incident-chip">Trip {ev.trip_id}</span> : null}
-                  {ev.stop_id ? <span className="incident-chip">Stop {ev.stop_id}</span> : null}
-                  {ev.station_id ? <span className="incident-chip">Station {ev.station_id}</span> : null}
-                  {ev.metric_value !== null && ev.metric_value !== undefined ? (
-                    <span className="incident-chip" data-chip="metric">
-                      {formatMetric(ev.metric_value, ev.metric_unit)}
+              <li key={ev.evidence_id}>
+                <button className="incident-card" ref={isSelected ? selection : undefined}
+                  data-category={meta.category} data-evidence-id={ev.evidence_id} aria-pressed={isSelected}
+                  onClick={() => onSelectEvidence(isSelected ? null : ev.evidence_id)}>
+                  <span className="incident-icon"><Icon name={meta.category === "dock" ? "bike" : "bus"} size={23} /></span>
+                  <span className="incident-body">
+                    <span className="incident-title">
+                      <strong>{meta.label}</strong>
+                      <span className="incident-severity" data-severity={ev.severity}>{ev.severity}</span>
                     </span>
-                  ) : null}
-                </div>
+                    <span className="incident-summary">{ev.summary}</span>
+                    <span className="incident-corridor">
+                      <i style={{ background: corridorColor(ev.corridor_id) }} />
+                      {corridorNames[ev.corridor_id] ?? (ev.corridor_id === "citywide" ? "Citywide" : ev.corridor_id)}
+                      {ev.corridor_id === "citywide" && ev.lat == null && !ev.stop_id && " · No map location"}
+                    </span>
+                    {isSelected && <IncidentDetails ev={ev} />}
+                  </span>
+                  <Icon name={isSelected ? "down" : "next"} size={16} />
+                </button>
               </li>
             );
           })}

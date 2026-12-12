@@ -59,11 +59,18 @@ export async function expectFrameAt(page: Page, asOf: number) {
     hour: "2-digit",
     minute: "2-digit",
   });
-  await expect(page.getByText(`${time} ET · Frame #${time.replace(":", "")}`, { exact: true })).toBeVisible();
+  await expect(page.locator(".replay-readout strong, .live-time")).toContainText(`${time} ET`);
 }
 
 export async function freezeClock(page: Page) {
   const tick = marketGhost.asOf * 1_000;
   await page.clock.install({ time: tick - 60_000 });
   await page.clock.pauseAt(tick);
+}
+
+export async function expectCopiedLink(page: Page, expected: string) {
+  await page.context().grantPermissions(["clipboard-write", "clipboard-read"]);
+  await page.getByRole("button", { name: "Copy link" }).click();
+  await expect(page.getByRole("button", { name: "Copied!" })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
 }

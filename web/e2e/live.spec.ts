@@ -79,7 +79,9 @@ test("live UI warms up, keeps the last frame on an error, and recovers on the ne
   await poll("recovered");
   await expect(warming).toBeHidden();
   await expectFrameAt(page, ready.as_of);
-  await expect(page.getByRole("region", { name: "Incident feed" }).getByRole("button", { name: selected })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Incident feed" }).getByRole("button", { name: /Suspected ghost bus/ })).toBeVisible();
+  await page.getByRole("region", { name: "Incident feed" }).getByRole("button", { name: /Suspected ghost bus/ }).click();
+  await expect(page).toHaveURL(new RegExp(`selected=${selected}`));
   expect(conditionalRequests).toEqual([
     { stage: "waiting", etag: undefined },
     { stage: "warming", etag: undefined },
