@@ -1,0 +1,196 @@
+{
+  "created_at": 1797031182,
+  "first_selectable_as_of": 1797032991,
+  "gtfs_source": "SEPTA google_bus.zip v202611220 from https://www3.septa.org/developer/gtfs_public.zip (fetched 2026-12-11T18:19:42-05:00)",
+  "indego_source": "Indego GBFS v2.1 https://gbfs.bcycle.com/2/bcycle_indego/station_information.json + https://gbfs.bcycle.com/2/bcycle_indego/station_status.json (fetched 2026-12-11T18:19:42-05:00)",
+  "label": "Philadelphia 2026-12-11 18:19 EST (Observed)",
+  "last_selectable_as_of": 1797034730,
+  "notes": "Live capture of 60 ticks at ~60-second intervals from 2026-12-11T18:19:51-05:00 through 2026-12-11T19:18:50-05:00 (warmup included). Observed SEPTA GTFS-RT and Indego GBFS, with no scripted incidents. SEPTA vehicle positions came from https://www3.septa.org/gtfsrt/septa-pa-us/Vehicle/rtVehiclePosition.pb and trip updates came from https://www3.septa.org/gtfsrt/septa-pa-us/Trip/rtTripUpdates.pb. Supplemental samples were fetched during preflight, before the first committed tick. vehicles decoded 60/60 polls, 60 fresh and nonempty, 60 distinct source timestamps, header age 20\u201325s. trip_updates decoded 60/60 polls, 60 fresh and nonempty, 60 distinct source timestamps, header age 20\u201337s. station_status decoded 60/60 polls, 60 fresh and nonempty, 58 distinct source timestamps, header age 0\u201359s.",
+  "pre_roll_start_as_of": 1797031191,
+  "recording_id": "observed-phl-2026-12-11-pm",
+  "selectable_tick_count": 30,
+  "static_url": null,
+  "tick_count": 60,
+  "ticks": [
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797032991",
+      "frame_url": null,
+      "tick_closed_at": 1797032991
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033051",
+      "frame_url": null,
+      "tick_closed_at": 1797033051
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033110",
+      "frame_url": null,
+      "tick_closed_at": 1797033110
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033170",
+      "frame_url": null,
+      "tick_closed_at": 1797033170
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033230",
+      "frame_url": null,
+      "tick_closed_at": 1797033230
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033290",
+      "frame_url": null,
+      "tick_closed_at": 1797033290
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033350",
+      "frame_url": null,
+      "tick_closed_at": 1797033350
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033410",
+      "frame_url": null,
+      "tick_closed_at": 1797033410
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033471",
+      "frame_url": null,
+      "tick_closed_at": 1797033471
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033530",
+      "frame_url": null,
+      "tick_closed_at": 1797033530
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033590",
+      "frame_url": null,
+      "tick_closed_at": 1797033590
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033650",
+      "frame_url": null,
+      "tick_closed_at": 1797033650
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033710",
+      "frame_url": null,
+      "tick_closed_at": 1797033710
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033770",
+      "frame_url": null,
+      "tick_closed_at": 1797033770
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033830",
+      "frame_url": null,
+      "tick_closed_at": 1797033830
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033890",
+      "frame_url": null,
+      "tick_closed_at": 1797033890
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797033950",
+      "frame_url": null,
+      "tick_closed_at": 1797033950
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034010",
+      "frame_url": null,
+      "tick_closed_at": 1797034010
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034070",
+      "frame_url": null,
+      "tick_closed_at": 1797034070
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034131",
+      "frame_url": null,
+      "tick_closed_at": 1797034131
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034190",
+      "frame_url": null,
+      "tick_closed_at": 1797034190
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034251",
+      "frame_url": null,
+      "tick_closed_at": 1797034251
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034311",
+      "frame_url": null,
+      "tick_closed_at": 1797034311
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034370",
+      "frame_url": null,
+      "tick_closed_at": 1797034370
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034430",
+      "frame_url": null,
+      "tick_closed_at": 1797034430
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034490",
+      "frame_url": null,
+      "tick_closed_at": 1797034490
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034550",
+      "frame_url": null,
+      "tick_closed_at": 1797034550
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034610",
+      "frame_url": null,
+      "tick_closed_at": 1797034610
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034670",
+      "frame_url": null,
+      "tick_closed_at": 1797034670
+    },
+    {
+      "brief_urls": {},
+      "frame_id": "observed-phl-2026-12-11-pm:1797034730",
+      "frame_url": null,
+      "tick_closed_at": 1797034730
+    }
+  ]
+}

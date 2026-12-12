@@ -662,8 +662,8 @@ def test_record_fixture_publish_guards_unrelated_files_and_swaps_atomically(tmp_
     dest.mkdir()
     keep = dest / "keep.txt"
     keep.write_text("do not delete")
-    staging = tmp_path / "staging"
-    staging.mkdir()
+    staging = tmp_path / ".staging" / "bundle"
+    staging.mkdir(parents=True)
     (staging / "manifest.json").write_text("{}")
 
     with pytest.raises(SystemExit):
@@ -679,7 +679,8 @@ def test_record_fixture_publish_guards_unrelated_files_and_swaps_atomically(tmp_
     assert (staging / "manifest.json").read_text() == '{"version": 1}'
 
 
-def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path):
+@pytest.mark.parametrize("compact", [False, True])
+def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path, compact: bool):
     rows = [
         ("t1", "p1", 100, "tripA", "21", 0, "20261207", "SCHEDULED", "v1", 95, 10),
         ("t1", "p1", 100, "tripA", "21", 0, "20261207", "SCHEDULED", "v1", 95, 90),
@@ -688,6 +689,6 @@ def test_parquet_export_order_independent_for_tied_rows(tmp_path: Path):
     sql = "INSERT INTO trip_updates VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     con_a.executemany(sql, rows)
     con_b.executemany(sql, list(reversed(rows)))
-    a = export_tables_to_parquet(con_a, tmp_path / "a", tables=("trip_updates",))
-    b = export_tables_to_parquet(con_b, tmp_path / "b", tables=("trip_updates",))
+    a = export_tables_to_parquet(con_a, tmp_path / "a", tables=("trip_updates",), compact=compact)
+    b = export_tables_to_parquet(con_b, tmp_path / "b", tables=("trip_updates",), compact=compact)
     assert a["trip_updates"].read_bytes() == b["trip_updates"].read_bytes()

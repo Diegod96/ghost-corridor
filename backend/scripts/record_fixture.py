@@ -2,7 +2,7 @@
 
 Hits the network (live SEPTA + Indego); not run by pytest.
 
-  --mode live            poll the real feeds every --interval seconds.
+  --mode live            poll the real feeds every --interval seconds. Default output is tmp/.
   --mode seed-rush-hour  replay a weekday 08:00-08:59 ET rush hour synthesized from the real
                          SEPTA schedule and live Indego baseline, with four scripted incidents.
 
@@ -19,13 +19,14 @@ import json
 import math
 import os
 import random
+import re
 import shutil
 import sys
 import tempfile
 import time
 import zipfile
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -48,10 +49,12 @@ from app.feeds import (
     trim_gtfs_rt_pb,
 )
 from app.gtfs_etl import extract_google_bus_zip, haversine_m, load_static_gtfs
-from app.schemas import FeedName, ManifestTick, RecordingManifest
-from app.tick import run_tick
+from app.schemas import FeedName, ManifestTick, PollRecord, RecordingManifest
+from app.tick import FEED_ORDER, run_tick
 
 TZ = ZoneInfo(DETECTION_CONFIG.timezone)
+SEED_RECORDING_ID = "rush-hour-phl"
+SEED_OUT = Path("fixtures") / SEED_RECORDING_ID
 SEED_START = (8, 0)  # 08:00 ET
 GHOST_GAP_MIN = 32  # ghost trip disappears at 08:32
 STALL_MIN, STALL_TICKS = 33, 13  # broad bus frozen 08:33..08:46, ends 15 min late
@@ -447,7 +450,11 @@ def _fetchers(tick_ts: int, payloads: dict[FeedName, bytes]) -> dict[FeedName, A
 
 
 async def _record_seed(
-    db: DatabaseWorker, args: argparse.Namespace, gtfs: bytes, status: dict[str, Any]
+    db: DatabaseWorker,
+    args: argparse.Namespace,
+    gtfs: bytes,
+    status: dict[str, Any],
+    recording_id: str,
 ) -> tuple[list[int], str]:
     y, mo, d = int(args.service_date[:4]), int(args.service_date[4:6]), int(args.service_date[6:])
     midnight = int((datetime(y, mo, d, 12, tzinfo=TZ) - timedelta(hours=12)).timestamp())
@@ -488,7 +495,7 @@ async def _record_seed(
             db,
             fetchers=_fetchers(ts, payloads),
             clock=lambda ts=ts: ts,
-            tick_id=f"{args.recording_id}_{ts:010d}",
+            tick_id=f"{recording_id}_{ts:010d}",
         )
     notes = (
         f"seed-rush-hour: {len(trips)} real SEPTA trips active {args.service_date} 08:00-08:59 ET "
@@ -506,16 +513,93 @@ async def _record_seed(
 
 async def _record_live(
     db: DatabaseWorker, args: argparse.Namespace, settings: Settings, client: httpx.AsyncClient
-) -> tuple[list[int], str]:
+) -> tuple[list[int], list[PollRecord]]:
     tick_ts = []
+    polls = []
     for i in range(args.ticks):
         began = time.monotonic()
         result = await run_tick(db, settings=settings, client=client)
         tick_ts.append(result.tick_closed_at)
-        print(f"tick {i + 1}/{args.ticks} {result.tick_id}", flush=True)
+        polls.extend(result.polls)
+        statuses = ", ".join(
+            f"{p.feed}={p.entity_count} rows" if p.ok else f"{p.feed}={p.error_code}"
+            for p in result.polls
+        )
+        print(f"tick {i + 1}/{args.ticks} {result.tick_id}: {statuses}", flush=True)
         if i + 1 < args.ticks:
             await asyncio.sleep(max(0.0, args.interval - (time.monotonic() - began)))
-    return tick_ts, f"live: {args.ticks} ticks every {args.interval:g}s"
+    return tick_ts, polls
+
+
+def _selectable_ticks(tick_ts: list[int], pre_roll_minutes: int) -> list[int]:
+    if any(a >= b for a, b in itertools.pairwise(tick_ts)):
+        raise SystemExit("capture tick timestamps must increase")
+    edge = tick_ts[0] + 60 * pre_roll_minutes
+    selectable = [ts for ts in tick_ts if ts >= edge]
+    if not selectable:
+        raise SystemExit(f"capture ended before the {pre_roll_minutes}-minute warmup elapsed")
+    return selectable
+
+
+def _live_quality(polls: Sequence[PollRecord]) -> str:
+    """Check source timestamps and keep successful-but-stale polls visible in the provenance."""
+    checks = []
+    for feed in FEED_ORDER:
+        limit = (
+            DETECTION_CONFIG.indego_freshness_s
+            if feed == "station_status"
+            else DETECTION_CONFIG.septa_freshness_s
+        )
+        samples = [p for p in polls if p.feed == feed]
+        source_times: set[int] = set()
+        observed = 0
+        ages = []
+        for poll in samples:
+            if not poll.ok or not poll.entity_count or poll.header_ts is None:
+                continue
+            age = poll.completed_at - poll.header_ts
+            ages.append(age)
+            if not -5 <= age <= limit:  # allow a small publisher clock skew
+                continue
+            # A changing GBFS envelope alone cannot establish that docks reported new values.
+            source_ts = poll.max_entity_ts if feed == "station_status" else poll.header_ts
+            if source_ts is None or not -5 <= poll.completed_at - source_ts <= limit:
+                continue
+            observed += 1
+            source_times.add(source_ts)
+        if len(source_times) < 2:
+            raise SystemExit(
+                f"{feed}: need at least two distinct fresh observations; "
+                f"{observed}/{len(samples)} polls passed the timestamp and row checks"
+            )
+        passed = sum(p.ok for p in samples)
+        checks.append(
+            f"{feed} decoded {passed}/{len(samples)} polls, {observed} fresh and nonempty, "
+            f"{len(source_times)} distinct source timestamps, header age {min(ages)}–{max(ages)}s"
+        )
+    return ". ".join(checks)
+
+
+def _local_time(ts: int) -> str:
+    return datetime.fromtimestamp(ts, TZ).isoformat()
+
+
+def _live_manifest_text(
+    tick_ts: list[int], polls: Sequence[PollRecord], interval: float, settings: Settings
+) -> tuple[str, str]:
+    local = datetime.fromtimestamp(tick_ts[0], TZ)
+    label = f"Philadelphia {local:%Y-%m-%d %H:%M %Z} (Observed)"
+    notes = (
+        f"Live capture of {len(tick_ts)} ticks at ~{interval:g}-second intervals "
+        f"from {_local_time(tick_ts[0])} "
+        f"through {_local_time(tick_ts[-1])} (warmup included). "
+        "Observed SEPTA GTFS-RT and Indego GBFS, with no scripted incidents. "
+        f"SEPTA vehicle positions came from {settings.septa_vehicles_url} "
+        f"and trip updates came from {settings.septa_trip_updates_url}. "
+        "Supplemental samples were fetched during preflight, before the first committed tick. "
+        f"{_live_quality(polls)}."
+    )
+    return label, notes
 
 
 # --- main -------------------------------------------------------------------------------------
@@ -587,13 +671,53 @@ def _publish_staged(staging: Path, out: Path) -> None:
     _atomic_exchange_dirs(staging, out)
 
 
+def _recording_destination(args: argparse.Namespace) -> tuple[str, Path]:
+    live = args.mode == "live"
+    default_id = f"observed-phl-{datetime.now(TZ):%Y-%m-%d-%H%M%S}" if live else SEED_RECORDING_ID
+    recording_id = args.recording_id if args.recording_id is not None else default_id
+    if live and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", recording_id):
+        raise SystemExit("recording ID must contain lowercase letters, digits and hyphens")
+    default_out = Path("tmp") / recording_id if live else SEED_OUT
+    out = REPO_ROOT / (args.out if args.out is not None else default_out)
+    if live and (
+        recording_id == SEED_RECORDING_ID or out.resolve() == (REPO_ROOT / SEED_OUT).resolve()
+    ):
+        raise SystemExit("use a distinct recording ID and output directory for live capture")
+    interval = args.interval if live else 60
+    if (
+        args.ticks < 1
+        or not math.isfinite(interval)
+        or interval < 1
+        or args.pre_roll_minutes < 0
+        or (args.ticks - 1) * interval < 60 * args.pre_roll_minutes
+    ):
+        raise SystemExit("use a cadence of at least one second and allow a tick after warmup")
+    return recording_id, out
+
+
+def _check_size(staging: Path, recording_id: str, *, live: bool) -> int:
+    total = sum(p.stat().st_size for p in staging.rglob("*") if p.is_file())
+    if total >= DETECTION_CONFIG.fixture_max_bytes:
+        message = f"fixture is {total:,} bytes (budget {DETECTION_CONFIG.fixture_max_bytes:,})"
+        if live:
+            scratch = REPO_ROOT / "tmp"
+            scratch.mkdir(exist_ok=True)
+            recovery = Path(tempfile.mkdtemp(prefix="oversize-", dir=scratch)) / recording_id
+            shutil.move(staging, recovery)
+            message += f". Unpublished capture saved at {recovery}"
+        raise SystemExit(message)
+    return total
+
+
 async def record(args: argparse.Namespace) -> Path:
     settings = load_settings()
-    out: Path = args.out if args.out.is_absolute() else REPO_ROOT / args.out
+    recording_id, out = _recording_destination(args)
+    live = args.mode == "live"
     _validate_owned_destination(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{out.name}.staging-", dir=out.parent))
-    try:
+    with tempfile.TemporaryDirectory(prefix=f".{out.name}.staging-", dir=out.parent) as temp:
+        # The replay loader discovers manifest.json in immediate child directories.
+        staging = Path(temp) / "bundle"
         async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
             gtfs, info, vp, tu, status = await asyncio.gather(
                 _get(client, settings.septa_static_gtfs_url),
@@ -605,7 +729,7 @@ async def record(args: argparse.Namespace) -> Path:
             fetched_at = int(time.time())
 
             raw = staging / "raw_samples"
-            raw.mkdir(exist_ok=True)
+            raw.mkdir(parents=True)
             (raw / "rtVehiclePosition.pb").write_bytes(trim_gtfs_rt_pb(vp, CURATED_ROUTE_IDS))
             (raw / "rtTripUpdates.pb").write_bytes(trim_gtfs_rt_pb(tu, CURATED_ROUTE_IDS))
             (raw / "station_status.json").write_bytes(_compact_json(status))
@@ -616,28 +740,21 @@ async def record(args: argparse.Namespace) -> Path:
                     lambda con: load_static_gtfs(con, gtfs, decode_indego_station_info(info))
                 )
                 print(f"static GTFS loaded: {counts}", flush=True)
-                if args.mode == "live":
-                    tick_ts, notes = await _record_live(db, args, settings, client)
+                if live:
+                    tick_ts, polls = await _record_live(db, args, settings, client)
+                    label, notes = _live_manifest_text(tick_ts, polls, args.interval, settings)
                 else:
-                    tick_ts, notes = await _record_seed(db, args, gtfs, json.loads(status))
-                await db.run(lambda con: export_tables_to_parquet(con, staging))
+                    tick_ts, notes = await _record_seed(
+                        db, args, gtfs, json.loads(status), recording_id
+                    )
+                    label = "Philadelphia Weekday AM Rush Hour (Schedule-Seeded)"
+                await db.run(lambda con: export_tables_to_parquet(con, staging, compact=live))
 
-        if len(tick_ts) <= args.pre_roll_minutes:
-            raise SystemExit(f"need more than {args.pre_roll_minutes} ticks, got {len(tick_ts)}")
-        selectable = tick_ts[args.pre_roll_minutes :]
-        stamp = datetime.fromtimestamp(fetched_at, TZ).isoformat()
-        label = (
-            args.label
-            if args.label is not None
-            else (
-                "Philadelphia Weekday AM Rush Hour (Schedule-Seeded)"
-                if args.mode == "seed-rush-hour"
-                else "Philadelphia Weekday AM Rush Hour"
-            )
-        )
+        selectable = _selectable_ticks(tick_ts, args.pre_roll_minutes)
+        stamp = _local_time(fetched_at)
         manifest = RecordingManifest(
-            recording_id=args.recording_id,
-            label=label,
+            recording_id=recording_id,
+            label=args.label if args.label is not None else label,
             created_at=fetched_at,
             first_selectable_as_of=selectable[0],
             last_selectable_as_of=tick_ts[-1],
@@ -645,7 +762,7 @@ async def record(args: argparse.Namespace) -> Path:
             tick_count=len(tick_ts),
             selectable_tick_count=len(selectable),
             ticks=[
-                ManifestTick(tick_closed_at=ts, frame_id=f"{args.recording_id}:{ts}")
+                ManifestTick(tick_closed_at=ts, frame_id=f"{recording_id}:{ts}")
                 for ts in selectable
             ],
             gtfs_source=(
@@ -661,24 +778,18 @@ async def record(args: argparse.Namespace) -> Path:
         text = json.dumps(manifest.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
         (staging / "manifest.json").write_text(text)
 
-        total = sum(p.stat().st_size for p in staging.rglob("*") if p.is_file())
-        if total >= DETECTION_CONFIG.fixture_max_bytes:
-            raise SystemExit(
-                f"fixture is {total:,} bytes; budget is {DETECTION_CONFIG.fixture_max_bytes:,}"
-            )
+        total = _check_size(staging, recording_id, live=live)
         _publish_staged(staging, out)
         print(f"wrote {out} ({total:,} bytes, {len(tick_ts)} ticks)")
         return out
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawTextHelpFormatter
     )
-    parser.add_argument("--out", type=Path, default=Path("fixtures/rush-hour-phl"))
-    parser.add_argument("--recording-id", default="rush-hour-phl")
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--recording-id")
     parser.add_argument("--label", default=None)
     parser.add_argument("--mode", choices=("live", "seed-rush-hour"), default="live")
     parser.add_argument("--ticks", type=int, default=60)

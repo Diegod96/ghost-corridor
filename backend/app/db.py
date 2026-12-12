@@ -62,6 +62,13 @@ TABLE_ORDER_BY: dict[str, str] = {
     "stop_station_adjacency": "corridor_id, stop_id, station_id, distance_m",
 }
 
+# Group repeated observations by entity so Parquet can encode the time series together.
+COMPACT_ENTITY_ORDER = {
+    "vehicle_positions": "vehicle_id",
+    "trip_updates": "trip_id",
+    "station_status": "station_id",
+}
+
 SCHEMA_DDL = """
 CREATE TABLE IF NOT EXISTS ticks (
     tick_id VARCHAR PRIMARY KEY,
@@ -271,16 +278,25 @@ class DatabaseWorker:
 
 
 def export_tables_to_parquet(
-    con: duckdb.DuckDBPyConnection, out_dir: Path, tables: Sequence[str] = SCHEMA_TABLES
+    con: duckdb.DuckDBPyConnection,
+    out_dir: Path,
+    tables: Sequence[str] = SCHEMA_TABLES,
+    *,
+    compact: bool = False,
 ) -> dict[str, Path]:
     """Write each table to <out_dir>/<table>.parquet (ZSTD) in a fixed row order."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    encoding = ", COMPRESSION_LEVEL 17, PARQUET_VERSION V2" if compact else ""
     paths: dict[str, Path] = {}
     for table in tables:
         path = out_dir / f"{table}.parquet"
+        order = TABLE_ORDER_BY[table]
+        entity_key = COMPACT_ENTITY_ORDER.get(table) if compact else None
+        if entity_key is not None:
+            order = f"{entity_key}, {order}"
         con.execute(
-            f"COPY (SELECT * FROM {table} ORDER BY {TABLE_ORDER_BY[table]}) "
-            "TO ? (FORMAT parquet, COMPRESSION zstd)",
+            f"COPY (SELECT * FROM {table} ORDER BY {order}) "
+            f"TO ? (FORMAT parquet, COMPRESSION zstd{encoding})",
             [str(path)],
         )
         paths[table] = path
