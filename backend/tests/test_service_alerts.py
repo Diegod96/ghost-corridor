@@ -67,7 +67,7 @@ def _service_alerts_pb(header_ts: int) -> bytes:
     _translation(broad.header_text, "Route 4 delays", "en")
     period = broad.active_period.add()
     period.start = header_ts - 10
-    period.end = header_ts + 10
+    period.end = header_ts + 120
     broad.effect = rt.Alert.SIGNIFICANT_DELAYS
     broad.severity_level = rt.Alert.INFO
     broad.informed_entity.add().trip.route_id = "4"
@@ -253,7 +253,7 @@ def test_decode_service_alerts_filters_maps_and_orders_rows():
         "SIGNIFICANT_DELAYS",
         "info",
         990,
-        1010,
+        1120,
     )
     stop = decoded.rows[4]
     assert (stop.effect, stop.cause, stop.severity, stop.active_start, stop.active_end) == (
@@ -282,6 +282,32 @@ def test_decode_service_alerts_empty_valid_and_rejects_empty_bytes():
     assert (decoded.header_ts, decoded.rows) == (500, [])
     with pytest.raises(ValueError):
         decode_service_alerts(b"")
+
+
+def test_decode_service_alerts_multi_period_open_end_preserves_none():
+    header_ts = 1000
+    feed = rt.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    feed.header.timestamp = header_ts
+    alert = feed.entity.add(id="multi-period").alert
+    _translation(alert.header_text, "Multi-period detour", "en")
+    alert.effect = rt.Alert.DETOUR
+    alert.severity_level = rt.Alert.WARNING
+    alert.informed_entity.add().route_id = "21"
+    bounded = alert.active_period.add()
+    bounded.start = header_ts - 100
+    bounded.end = header_ts + 200
+    open_ended = alert.active_period.add()
+    open_ended.start = header_ts - 50
+
+    decoded = decode_service_alerts(feed.SerializeToString())
+    (row,) = decoded.rows
+    assert (row.alert_id, row.corridor_id, row.route_id) == (
+        "multi-period",
+        "market-chestnut",
+        "21",
+    )
+    assert (row.active_start, row.active_end) == (900, None)
 
 
 def test_service_alerts_settings_default_and_env(monkeypatch: pytest.MonkeyPatch):
@@ -486,6 +512,101 @@ def test_run_tick_http_path_fetches_configured_service_alerts_url():
         "http://mock/tu",
         "http://mock/vp",
     ]
+
+
+# --- alert active-window filtering and fallback staleness -----------------------------------
+
+
+def _insert_alert_poll(
+    con: Any, poll_id: str, completed_at: int, *, ok: bool
+) -> None:
+    con.execute(
+        "INSERT INTO polls (poll_id, tick_id, feed, started_at, completed_at, ok, entity_count) "
+        "VALUES (?, 'tick-fixed', 'service_alerts', ?, ?, ?, 0)",
+        [poll_id, completed_at - 1, completed_at, ok],
+    )
+
+
+def _insert_alert_row(
+    con: Any,
+    poll_id: str,
+    alert_id: str,
+    *,
+    active_start: int | None,
+    active_end: int | None,
+    received_at: int,
+) -> None:
+    con.execute(
+        "INSERT INTO service_alerts (tick_id, poll_id, received_at, alert_id, corridor_id, "
+        "route_id, effect, cause, severity, header_text, description_text, url, active_start, "
+        "active_end) VALUES ('tick-fixed', ?, ?, ?, 'broad', '4', 'DETOUR', NULL, 'warning', "
+        "?, NULL, NULL, ?, ?)",
+        [poll_id, received_at, alert_id, alert_id, active_start, active_end],
+    )
+
+
+@pytest.mark.parametrize("latest_failed", [False, True])
+def test_alerts_filters_expired_and_future_windows_at_as_of(latest_failed: bool):
+    con = open_connection(threads=1)
+    try:
+        _insert_alert_poll(con, "p-ok", 1000, ok=True)
+        _insert_alert_row(
+            con,
+            "p-ok",
+            "expired",
+            active_start=800,
+            active_end=1000,
+            received_at=1000,
+        )
+        _insert_alert_row(
+            con,
+            "p-ok",
+            "future",
+            active_start=1201,
+            active_end=1500,
+            received_at=1000,
+        )
+        _insert_alert_row(
+            con,
+            "p-ok",
+            "active-now",
+            active_start=900,
+            active_end=1201,
+            received_at=1000,
+        )
+        if latest_failed:
+            _insert_alert_poll(con, "p-failed", 1160, ok=False)
+            payload = active_alerts_payload(con, as_of=1200)
+        else:
+            payload = active_alerts_payload(con, as_of=1000)
+        assert [alert.alert_id for alert in payload.alerts] == ["active-now"]
+        assert payload.as_of == 1000
+    finally:
+        con.close()
+
+
+def test_service_alert_fallback_is_empty_past_staleness_cap():
+    con = open_connection(threads=1)
+    try:
+        _insert_alert_poll(con, "p-ok", 1000, ok=True)
+        _insert_alert_row(
+            con,
+            "p-ok",
+            "still-active",
+            active_start=900,
+            active_end=None,
+            received_at=1000,
+        )
+        _insert_alert_poll(con, "p-failed", 1200, ok=False)
+
+        within_cap = active_alerts_payload(con, as_of=1300)
+        assert within_cap.as_of == 1000
+        assert [alert.alert_id for alert in within_cap.alerts] == ["still-active"]
+
+        stale = active_alerts_payload(con, as_of=1301)
+        assert stale == ServiceAlertsPayload()
+    finally:
+        con.close()
 
 
 # --- checked-in fixture and replay compatibility --------------------------------------------

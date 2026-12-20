@@ -294,6 +294,8 @@ def _alert_active_period(
     if not active:
         return False, None, None
     starts = [start for start, _ in active if start is not None]
+    if any(end is None for _, end in active):
+        return True, (min(starts) if starts else None), None
     ends = [end for _, end in active if end is not None]
     return True, (min(starts) if starts else None), (max(ends) if ends else None)
 

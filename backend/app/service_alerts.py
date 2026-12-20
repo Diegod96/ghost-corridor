@@ -21,6 +21,8 @@ from app.tick import FeedFetcher
 logger = logging.getLogger(__name__)
 
 _SEVERITY_RANK = {"severe": 0, "warning": 1, "info": 2}
+# Keep briefly retained snapshots across an alert-feed outage, but not indefinitely.
+_MAX_FALLBACK_AGE_S = max(DETECTION_CONFIG.septa_freshness_s, 300)
 
 
 def _latest_alert_poll(
@@ -50,10 +52,17 @@ def active_alerts_payload(
         latest = _latest_alert_poll(con, as_of, ok_only=False)
         if latest is None:
             return ServiceAlertsPayload()
-        ok_poll = latest if latest[2] else _latest_alert_poll(con, as_of, ok_only=True)
+        fallback = not latest[2]
+        ok_poll = latest if not fallback else _latest_alert_poll(con, as_of, ok_only=True)
         if ok_poll is None:
             return ServiceAlertsPayload()
         poll_id, completed_at, _ok = ok_poll
+        if (
+            as_of is not None
+            and fallback
+            and as_of - completed_at > _MAX_FALLBACK_AGE_S
+        ):
+            return ServiceAlertsPayload()
         rows = con.execute(
             "SELECT alert_id, corridor_id, route_id, effect, cause, severity, header_text, "
             "description_text, url, active_start, active_end "
@@ -80,6 +89,11 @@ def active_alerts_payload(
             active_start,
             active_end,
         ) = row
+        if as_of is not None and (
+            (active_end is not None and active_end <= as_of)
+            or (active_start is not None and active_start > as_of)
+        ):
+            continue
         entry = grouped.setdefault(
             alert_id,
             {
