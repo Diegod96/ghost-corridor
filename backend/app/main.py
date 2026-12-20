@@ -36,9 +36,11 @@ from app.schemas import (
     RecordingManifest,
     RecordingsIndex,
     RecordingSummary,
+    ServiceAlertsPayload,
     ShiftBrief,
     StaticPayload,
 )
+from app.service_alerts import ServiceAlertsPoller
 from app.static_refresh import StaticSnapshot, default_static_initializer, run_static_refresh
 from app.tick import FeedFetcher
 
@@ -63,6 +65,7 @@ class AppRuntime:
     live_static: StaticSnapshot | None = None
     live_duckdb_memory_mb: float | None = None
     poller: LivePoller | None = None
+    service_alerts: ServiceAlertsPayload = field(default_factory=ServiceAlertsPayload)
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @property
@@ -183,7 +186,7 @@ def create_app(
                 )
                 client = runtime.http_client = httpx.AsyncClient(follow_redirects=True)
                 mismatch = asyncio.Event()
-                runtime.poller = LivePoller(
+                runtime.poller = ServiceAlertsPoller(
                     db,
                     cfg,
                     runtime.ring_buffer,
@@ -191,6 +194,7 @@ def create_app(
                     fetchers=fetchers,
                     clock=clock,
                     on_schedule_mismatch=mismatch.set if static_initializer is None else None,
+                    on_alerts=lambda payload: setattr(runtime, "service_alerts", payload),
                 )
                 if static_initializer is not None:
                     await static_initializer(db)
@@ -266,6 +270,19 @@ def create_app(
                 for rid, m in sorted(runtime.replay_manifests.items())
             ],
         )
+
+    @app.get(
+        "/api/service-alerts",
+        response_model=ServiceAlertsPayload,
+    )
+    async def service_alerts(response: Response) -> ServiceAlertsPayload:
+        response.headers["Cache-Control"] = "no-store"
+        if cfg.mode == "live":
+            return runtime.service_alerts
+        frame = runtime.replay_last_frames.get(runtime.default_recording_id)
+        if frame is None:
+            return ServiceAlertsPayload()
+        return ServiceAlertsPayload(as_of=frame.as_of, alerts=frame.service_alerts)
 
     @app.get(
         "/api/static",

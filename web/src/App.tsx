@@ -12,6 +12,7 @@ import {
   fetchRecordingManifest,
   fetchRecordingsIndex,
   fetchReplayFrame,
+  fetchServiceAlerts,
   fetchStaticPayload,
   isAbortError,
   type AppMode,
@@ -21,6 +22,7 @@ import {
   type ManifestTick,
   type RecordingManifest,
   type RecordingSummary,
+  type ServiceAlertsPayload,
   type ShiftBrief,
   type StaticPayload,
 } from "./api/client";
@@ -28,6 +30,7 @@ import { CopilotDrawer } from "./components/CopilotDrawer";
 import { IncidentFeed } from "./components/IncidentFeed";
 import { OpsHeader } from "./components/OpsHeader";
 import { ReplayScrubber } from "./components/ReplayScrubber";
+import { ServiceAlertsPanel } from "./components/ServiceAlertsPanel";
 import { formatEtWithZone } from "./lib/time";
 import type { CorridorMapProps } from "./map/CorridorMap";
 import type { AppSearch } from "./router";
@@ -118,6 +121,7 @@ export function App() {
   const [frameError, setFrameError] = useState<FrameError | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [liveHealthUnavailable, setLiveHealthUnavailable] = useState(false);
+  const [liveAlerts, setLiveAlerts] = useState<ServiceAlertsPayload | null>(null);
   const [liveError, setLiveError] = useState<LiveError | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -166,6 +170,7 @@ export function App() {
     setLiveError(null);
     setHealth(null);
     setLiveHealthUnavailable(false);
+    setLiveAlerts(null);
     setIsPlaying(false);
   }, [effectiveMode]);
 
@@ -347,7 +352,16 @@ export function App() {
           if (!disposed) setLiveHealthUnavailable(true);
         });
 
-      void Promise.allSettled([stateRequest, healthRequest]).then(() => {
+      const alertsRequest = fetchServiceAlerts(ctrl.signal)
+        .then((payload) => {
+          if (disposed || ctrl.signal.aborted) return;
+          setLiveAlerts(payload);
+        })
+        .catch(() => {
+          // Alert outages never block live incident updates; keep the last snapshot.
+        });
+
+      void Promise.allSettled([stateRequest, healthRequest, alertsRequest]).then(() => {
         window.clearTimeout(deadline);
         inflight = null;
       });
@@ -509,6 +523,11 @@ export function App() {
   const corridorNames = useMemo(() => Object.fromEntries(corridors.map((c) => [c.corridor_id, c.name])), [corridors]);
   const activeCorridor = search.corridor ?? null;
   const selectedId = search.selected ?? null;
+  const serviceAlerts = isReplay
+    ? (frame?.service_alerts ?? [])
+    : (liveAlerts?.alerts ?? []);
+  const serviceAlertsReferenceTime = frame?.as_of ?? (isReplay ? null : liveAlerts?.as_of ?? null);
+  const liveAlertsAsOf = isReplay ? null : liveAlerts?.as_of ?? null;
 
   const defaultBriefCorridor = useMemo(() => {
     if (activeCorridor) return activeCorridor;
@@ -704,6 +723,15 @@ export function App() {
         </section>
 
         <div className="ops-panel">
+          {!briefOpen && (
+            <ServiceAlertsPanel
+              alerts={serviceAlerts}
+              activeCorridor={activeCorridor}
+              corridorNames={corridorNames}
+              referenceTime={serviceAlertsReferenceTime}
+              alertsAsOf={liveAlertsAsOf}
+            />
+          )}
           <IncidentFeed
             pendingCitation={pendingCitation}
             hidden={briefOpen}

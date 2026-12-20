@@ -18,6 +18,7 @@ const paths = {
   check: "m4 12 5 5L20 6",
   pin: "m9 3 12 12m-2-2-5 2-2 4-7-7 4-2 2-5M8 16l-5 5",
   key: "M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10",
+  alert: "M12 3 2 21h20L12 3Zm0 6v6m0 3h.01",
 };
 
 export function Icon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {

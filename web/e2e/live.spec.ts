@@ -27,6 +27,7 @@ test("live UI warms up, keeps the last frame on an error, and recovers on the ne
   let stage: keyof typeof responses = "waiting";
   const conditionalRequests: Array<{ stage: string; etag: string | undefined }> = [];
   await page.route(api("static"), (route) => route.fulfill({ json: staticPayload }));
+  await page.route(api("service-alerts"), (route) => route.fulfill({ status: 503 }));
   await page.route(api("health"), (route) => {
     const frame = stage === "recovered" ? ready : stage === "waiting" ? null : warmup;
     const health: HealthResponse = {
@@ -89,4 +90,150 @@ test("live UI warms up, keeps the last frame on an error, and recovers on the ne
     { stage: "unchanged", etag },
     { stage: "recovered", etag },
   ]);
+});
+
+test("live service alerts filter by corridor and stay compact on mobile across themes", async ({ page, baseURL }) => {
+  const { asOf, corridor } = marketGhost;
+  const staticPayload = await readDemo<StaticPayload>(`${recording}/static.json`);
+  const recordedFrame = await readDemo<CorridorFrame>(`${recording}/frames/${asOf}.json`);
+  const ready = { ...recordedFrame, recording_id: "live", frame_id: `live:${asOf}` } satisfies CorridorFrame;
+  const api = (path: string) => new URL(`/api/${path}`, baseURL).href;
+  const alerts = {
+    as_of: asOf,
+    alerts: [
+      {
+        alert_id: "alert-market",
+        corridor_ids: [corridor],
+        route_ids: ["21"],
+        effect: "DETOUR",
+        cause: "CONSTRUCTION",
+        severity: "warning",
+        header: "Route 21 detour",
+        description: "Use Market St while Chestnut St is closed.",
+        url: "https://example.test/alerts/market",
+        starts_at: asOf - 60,
+        ends_at: asOf + 3600,
+      },
+      {
+        alert_id: "alert-broad",
+        corridor_ids: ["broad"],
+        route_ids: ["4"],
+        effect: "SIGNIFICANT_DELAYS",
+        cause: "ACCIDENT",
+        severity: "severe",
+        header: "Route 4 severe delays",
+        description: "Expect longer waits on Broad Street.",
+        url: null,
+        starts_at: asOf - 60,
+        ends_at: null,
+      },
+    ],
+  };
+  await page.route(api("static"), (route) => route.fulfill({ json: staticPayload }));
+  await page.route(api("health"), (route) =>
+    route.fulfill({
+      json: {
+        status: "ok",
+        mode: "live",
+        duckdb_version: "test-fixture",
+        core_ready: true,
+        linkage_ready: true,
+        feeds: ready.feed_health,
+        ring_buffer_size: 1,
+        schedule_mismatch: false,
+      } satisfies HealthResponse,
+    }),
+  );
+  await page.route(api("state"), (route) =>
+    route.fulfill({ json: ready, headers: { ETag: `"${ready.frame_id}"` } }),
+  );
+  await page.route(api("service-alerts"), (route) => route.fulfill({ json: alerts }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await freezeClock(page);
+  await page.goto(`/?mode=live&corridor=${corridor}`);
+
+  const panel = page.getByRole("region", { name: "Service alerts" });
+  const feed = page.getByRole("region", { name: "Incident feed" });
+  await expect(panel).toHaveAttribute("data-expanded", "true");
+  await expect(panel.getByText("Route 21 detour", { exact: true })).toBeVisible();
+  await expect(panel.locator('[data-alert-id="alert-market"] .service-alert-meta')).toContainText(
+    "Route 21",
+  );
+  await expect(
+    panel.getByRole("link", { name: /Route 21 detour SEPTA details \(opens in new tab\)/ }),
+  ).toHaveAttribute("href", "https://example.test/alerts/market");
+  await expect(panel.locator('[data-alert-id="alert-market"]')).toContainText("Until 09:42 ET");
+  await expect(panel.getByText("Route 4 severe delays")).toHaveCount(0);
+  await expect(feed.getByRole("button", { name: /Suspected ghost bus/ })).toBeVisible();
+
+  const corridorFilter = page.getByRole("combobox", { name: "Filter by corridor" });
+  await corridorFilter.selectOption("");
+  await expect(panel.getByText("Route 21 detour", { exact: true })).toBeVisible();
+  await expect(panel.getByText("Route 4 severe delays", { exact: true })).toBeVisible();
+  await expect(panel.locator(".service-alert-count")).toHaveText("2");
+  await corridorFilter.selectOption("spruce-pine");
+  await expect(panel).toHaveCount(0);
+  await corridorFilter.selectOption("");
+
+  await page.setViewportSize({ width: 1366, height: 650 });
+  await expect(panel).toHaveAttribute("data-expanded", "false");
+  const shortDesktopIncidentBox = await page.locator(".incident-list").boundingBox();
+  expect(shortDesktopIncidentBox?.height ?? 0).toBeGreaterThan(250);
+
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(panel).toHaveAttribute("data-expanded", "false");
+    const preview = panel.locator(".service-alerts-preview");
+    await expect(preview).toHaveText("Severe · Route 4 severe delays");
+    await expect(preview).toBeInViewport();
+    await expect(panel.locator(".service-alert-list")).toBeHidden();
+    await expect(feed.getByRole("button").first()).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  }
+
+  const briefButton = page.getByRole("button", { name: "Generate Brief" });
+  const expectBriefButtonUncovered = async () => {
+    const uncovered = await briefButton.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      return [rect.left + 8, rect.left + rect.width / 2].every((x) => {
+        const hit = document.elementFromPoint(x, rect.top + rect.height / 2);
+        return hit !== null && (hit === button || button.contains(hit));
+      });
+    });
+    expect(uncovered).toBe(true);
+  };
+
+  await page.setViewportSize({ width: 375, height: 667 });
+  await expect(panel).toHaveAttribute("data-expanded", "false");
+  const collapsedIncidentBox = await page.locator(".incident-list").boundingBox();
+  expect(collapsedIncidentBox?.height ?? 0).toBeGreaterThan(100);
+  await panel.getByRole("button", { name: /SEPTA service alerts/ }).click();
+  await expect(panel).toHaveAttribute("data-expanded", "true");
+  const alertList = panel.locator(".service-alert-list");
+  await expect(alertList).toBeVisible();
+  await expect(panel.getByText("Route 21 detour", { exact: true })).toBeInViewport();
+  await alertList.focus();
+  await expect(alertList).toBeFocused();
+  const listHeight = (await alertList.boundingBox())?.height ?? 0;
+  expect(listHeight).toBeLessThanOrEqual(267); // min(38dvh, 240px) plus subpixel rounding
+  await expectBriefButtonUncovered();
+
+  await page.setViewportSize({ width: 375, height: 553 });
+  await page.goto("/?mode=live");
+  await expect(panel).toHaveAttribute("data-expanded", "false");
+  await panel.getByRole("button", { name: /SEPTA service alerts/ }).click();
+  await expect(panel).toHaveAttribute("data-expanded", "true");
+  const shortList = panel.locator(".service-alert-list");
+  await shortList.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  const lastAlertBox = await panel.locator(".service-alert").last().boundingBox();
+  const panelBox = await panel.boundingBox();
+  expect(lastAlertBox).not.toBeNull();
+  expect(panelBox).not.toBeNull();
+  if (lastAlertBox && panelBox) {
+    expect(lastAlertBox.y + lastAlertBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height + 1);
+  }
+  await expectBriefButtonUncovered();
 });

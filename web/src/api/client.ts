@@ -12,6 +12,8 @@ export type ManifestTick = Schemas["ManifestTick"];
 export type RecordingManifest = Schemas["RecordingManifest"];
 export type RecordingSummary = Schemas["RecordingSummary"];
 export type RecordingsIndex = Schemas["RecordingsIndex"];
+export type ServiceAlert = Schemas["ServiceAlert"];
+export type ServiceAlertsPayload = Schemas["ServiceAlertsPayload"];
 export type ShiftBrief = Schemas["ShiftBrief"];
 export type StaticCorridorGeometry = Schemas["StaticCorridorGeometry"];
 export type StaticPayload = Schemas["StaticPayload"];
@@ -331,4 +333,11 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
     return Promise.reject(new LiveModeDisabledError("Health endpoint unavailable in static replay demo"));
   }
   return fetchJson<HealthResponse>("/api/health", { signal, cache: "no-store" });
+}
+
+export function fetchServiceAlerts(signal?: AbortSignal): Promise<ServiceAlertsPayload> {
+  if (IS_STATIC_DEMO) {
+    return Promise.reject(new LiveModeDisabledError("Service alerts endpoint unavailable in static replay demo"));
+  }
+  return fetchJson<ServiceAlertsPayload>("/api/service-alerts", { signal, cache: "no-store" });
 }

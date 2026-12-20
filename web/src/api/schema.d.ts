@@ -106,6 +106,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/service-alerts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Service Alerts */
+        get: operations["service_alerts_api_service_alerts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/state": {
         parameters: {
             query?: never;
@@ -182,6 +199,8 @@ export interface components {
             linkage_ready: boolean;
             /** Recording Id */
             recording_id: string;
+            /** Service Alerts */
+            service_alerts?: components["schemas"]["ServiceAlert"][];
         };
         /** EvidenceRecord */
         EvidenceRecord: {
@@ -385,6 +404,42 @@ export interface components {
             default_recording_id: string;
             /** Recordings */
             recordings: components["schemas"]["RecordingSummary"][];
+        };
+        /** ServiceAlert */
+        ServiceAlert: {
+            /** Alert Id */
+            alert_id: string;
+            /** Cause */
+            cause?: string | null;
+            /** Corridor Ids */
+            corridor_ids?: string[];
+            /** Description */
+            description?: string | null;
+            /** Effect */
+            effect: string;
+            /** Ends At */
+            ends_at?: number | null;
+            /** Header */
+            header: string;
+            /** Route Ids */
+            route_ids?: string[];
+            /**
+             * Severity
+             * @default warning
+             * @enum {string}
+             */
+            severity: "info" | "warning" | "severe";
+            /** Starts At */
+            starts_at?: number | null;
+            /** Url */
+            url?: string | null;
+        };
+        /** ServiceAlertsPayload */
+        ServiceAlertsPayload: {
+            /** Alerts */
+            alerts?: components["schemas"]["ServiceAlert"][];
+            /** As Of */
+            as_of?: number | null;
         };
         /** ShiftBrief */
         ShiftBrief: {
@@ -706,6 +761,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    service_alerts_api_service_alerts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceAlertsPayload"];
                 };
             };
         };
