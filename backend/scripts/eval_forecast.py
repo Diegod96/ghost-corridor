@@ -88,6 +88,7 @@ class ForecastEvalReport(EvaluationPeriod):
     truth_tolerance_s: int
     timezone: str
     days: dict[str, EvaluationPeriod]
+    detector_filtered: EvaluationPeriod
 
 
 def _ratio(num: float, den: int) -> float | None:
@@ -149,8 +150,12 @@ class _Period:
     series: dict[SeriesKind, _Counts] = field(
         default_factory=lambda: {kind: _Counts() for kind in _SERIES}
     )
+    detector_series: dict[SeriesKind, _Counts] = field(
+        default_factory=lambda: {kind: _Counts() for kind in _SERIES}
+    )
 
-    def summary(self) -> EvaluationPeriod:
+    def summary(self, *, detector_filtered: bool = False) -> EvaluationPeriod:
+        series = self.detector_series if detector_filtered else self.series
         return EvaluationPeriod(
             first_tick=min(self.ticks, default=None),
             last_tick=max(self.ticks, default=None),
@@ -158,8 +163,8 @@ class _Period:
             evaluated_ticks=len(self.scored_ticks),
             candidate_stations=len(self.candidate_stations),
             scored_stations=len(self.scored_stations),
-            bikes=self.series["bikes"].result("bikes"),
-            docks=self.series["docks"].result("docks"),
+            bikes=series["bikes"].result("bikes"),
+            docks=series["docks"].result("docks"),
         )
 
 
@@ -169,6 +174,7 @@ class _Evaluation:
     config: DetectionConfig
     min_as_of: int | None
     max_as_of: int | None
+    detector_filtered: bool = False
     overall: _Period = field(default_factory=_Period)
     days: dict[str, _Period] = field(default_factory=lambda: defaultdict(_Period))
     seen_reports: dict[str, int] = field(default_factory=dict)
@@ -219,8 +225,12 @@ class _Evaluation:
                     has_history = len(points) >= cfg.indego_min_reports
                     for period in periods:
                         period.candidate_stations.add(station)
-                        period.series[kind].candidates += 1
-                        period.series[kind].history_ready += int(has_history)
+                        for counts in (
+                            period.series[kind],
+                            period.detector_series[kind],
+                        ):
+                            counts.candidates += 1
+                            counts.history_ready += int(has_history)
                     if truth is None or not _open(truth, kind):
                         continue
                     capacity = (
@@ -239,11 +249,28 @@ class _Evaluation:
                         else None
                     )
                     projected = forecast.projected_value if forecast else None
+                    detector_projected = (
+                        projected
+                        if forecast is not None
+                        and forecast.slope_per_s < 0
+                        and forecast.delta <= -cfg.indego_min_delta
+                        else None
+                    )
+                    primary_projected = detector_projected if self.detector_filtered else projected
                     for period in periods:
                         period.scored_ticks.add(tick)
                         period.scored_stations.add(station)
                         period.series[kind].score(
-                            _value(current, kind), _value(truth, kind), projected, self.threshold
+                            _value(current, kind),
+                            _value(truth, kind),
+                            primary_projected,
+                            self.threshold,
+                        )
+                        period.detector_series[kind].score(
+                            _value(current, kind),
+                            _value(truth, kind),
+                            detector_projected,
+                            self.threshold,
                         )
             self.seen_reports[station] = seen_report
 
@@ -258,6 +285,7 @@ class _Evaluation:
             truth_tolerance_s=MATCH_TOLERANCE_S,
             timezone=self.config.timezone,
             days={date: day.summary() for date, day in sorted(self.days.items())},
+            detector_filtered=self.overall.summary(detector_filtered=True),
         )
 
 
@@ -315,8 +343,11 @@ def evaluate_connection(
     fixture_label: str = "in-memory",
     min_as_of: int | None = None,
     max_as_of: int | None = None,
+    detector_filtered: bool = False,
 ) -> ForecastEvalReport:
-    evaluation = _Evaluation(threshold, config, min_as_of, max_as_of)
+    evaluation = _Evaluation(
+        threshold, config, min_as_of, max_as_of, detector_filtered=detector_filtered
+    )
     _add_connection(evaluation, con)
     return evaluation.report(fixture_label, "unclassified")
 
@@ -363,8 +394,11 @@ def evaluate_fixture_dir(
     config: DetectionConfig = DETECTION_CONFIG,
     min_as_of: int | None = None,
     max_as_of: int | None = None,
+    detector_filtered: bool = False,
 ) -> ForecastEvalReport:
-    evaluation = _Evaluation(threshold, config, min_as_of, max_as_of)
+    evaluation = _Evaluation(
+        threshold, config, min_as_of, max_as_of, detector_filtered=detector_filtered
+    )
     return _evaluate_fixtures(evaluation, [fixture_dir])
 
 
@@ -444,6 +478,25 @@ def _format(report: ForecastEvalReport) -> str:
                     f"    {name}: tp={m.tp} fp={m.fp} fn={m.fn} tn={m.tn} precision={m.precision} "
                     f"recall={m.recall} false_alarm_rate={m.false_alarm_rate}"
                 )
+    filtered = report.detector_filtered
+    lines.append(
+        f"[detector-filtered overall] ticks={filtered.input_ticks} "
+        f"scored_ticks={filtered.evaluated_ticks} stations={filtered.candidate_stations} "
+        f"scored_stations={filtered.scored_stations}"
+    )
+    for s in (filtered.bikes, filtered.docks):
+        lines.append(
+            f"  {s.series_kind}: candidates={s.candidate_samples} samples={s.total_samples} "
+            f"history_ready={s.history_ready_samples} "
+            f"truth_coverage={s.truth_coverage} forecasts={s.forecast_samples} "
+            f"forecast_coverage={s.forecast_coverage} paired_mae={s.forecast_mae} "
+            f"persistence_mae={s.persistence_mae}"
+        )
+        for name, m in (("linear", s.forecast_alerts), ("persistence", s.naive_alerts)):
+            lines.append(
+                f"    {name}: tp={m.tp} fp={m.fp} fn={m.fn} tn={m.tn} precision={m.precision} "
+                f"recall={m.recall} false_alarm_rate={m.false_alarm_rate}"
+            )
     return "\n".join(lines)
 
 
@@ -471,6 +524,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--threshold", type=int, default=2)
     parser.add_argument("--min-as-of", type=int, help="first origin epoch-second (inclusive)")
     parser.add_argument("--max-as-of", type=int, help="last origin epoch-second (inclusive)")
+    parser.add_argument(
+        "--detector-filtered",
+        action="store_true",
+        help="score only projections that pass the live detector's decline gate",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if (
@@ -479,7 +537,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         and args.min_as_of > args.max_as_of
     ):
         parser.error("--min-as-of must be at or before --max-as-of")
-    evaluation = _Evaluation(args.threshold, DETECTION_CONFIG, args.min_as_of, args.max_as_of)
+    evaluation = _Evaluation(
+        args.threshold,
+        DETECTION_CONFIG,
+        args.min_as_of,
+        args.max_as_of,
+        detector_filtered=args.detector_filtered,
+    )
     try:
         if args.archive or args.citybikes:
             report = _evaluate_archive(

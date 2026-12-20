@@ -73,6 +73,28 @@ def test_consistent_full_window_trend_is_projected():
     assert forecast.rebalance_reset is False
 
 
+def test_detector_filtered_evaluation_applies_decline_gate():
+    with open_connection() as con:
+        for i in range(5):
+            _put(con, START + 60 * i, 1, station="flat")
+        for i, bikes in enumerate((5, 4, 3, 2, 1)):
+            _put(con, START + 60 * i, bikes, station="declining")
+        _put(con, TARGET, 1, station="flat")
+        _put(con, TARGET, 1, station="declining")
+        report = evaluate_connection(con, min_as_of=ORIGIN, max_as_of=ORIGIN)
+        filtered = evaluate_connection(
+            con, min_as_of=ORIGIN, max_as_of=ORIGIN, detector_filtered=True
+        )
+
+    assert report.bikes.forecast_samples == 2
+    assert report.detector_filtered.bikes.forecast_samples == 1
+    assert report.detector_filtered.bikes.forecast_alerts.tp == 1
+    assert report.detector_filtered.bikes.forecast_alerts.fn == 1
+    assert report.detector_filtered.bikes.forecast_mae == 1.0
+    assert filtered.bikes.forecast_samples == report.detector_filtered.bikes.forecast_samples
+    assert filtered.detector_filtered.bikes.forecast_alerts.tp == 1
+
+
 def test_duplicate_ticks_and_repeated_station_reports_do_not_add_weight():
     with open_connection() as con:
         for i in range(5):

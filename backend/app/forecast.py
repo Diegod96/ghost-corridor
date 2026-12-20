@@ -76,9 +76,9 @@ def forecast_station_series(
 ) -> StationForecast | None:
     """Forecast one station series `indego_forecast_horizon_s` past `as_of`.
 
-    Returns None only when the window is too short to have a time span. Flat windows emit a
-    persistence projection instead of abstaining, so low-availability alerting sees ongoing low
-    counts as well as declining ones.
+    Returns None only when the window is too short to have a time span. Flat windows still emit
+    a persistence projection instead of abstaining, widening forecast coverage in evaluation;
+    the detector separately requires a decline before emitting low-availability evidence.
     """
     first_by_ts: dict[int, int] = {}
     for ts, value in points:
