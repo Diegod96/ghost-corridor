@@ -17,10 +17,10 @@ import duckdb
 
 from app.config import DETECTION_CONFIG, DetectionConfig
 from app.corridors import CURATED_CORRIDORS
+from app.forecast import SeriesKind, StationForecast, forecast_station_series
 from app.gtfs_etl import haversine_m
 from app.schemas import CorridorFrame, EvidenceRecord, FeedHealthStatus
 
-SeriesKind = Literal["bikes", "docks"]
 Severity = Literal["low", "medium", "high"]
 
 CITYWIDE = "citywide"
@@ -125,85 +125,6 @@ class _Schedule:
         if len(near) > 1:
             return _AMBIGUOUS
         return near[0] if near else None
-
-
-# ---------------------------------------------------------------- Indego forecast
-
-
-@dataclass(frozen=True)
-class StationForecast:
-    station_id: str
-    series_kind: SeriesKind
-    as_of: int
-    current_value: int
-    projected_value: float
-    slope_per_s: float
-    delta: int
-    report_count: int
-    onset_ts: int | None
-    effective_capacity: int
-    rebalance_reset: bool
-
-
-def forecast_station_series(
-    station_id: str,
-    series_kind: SeriesKind,
-    points: Sequence[tuple[int, int]],
-    *,
-    as_of: int,
-    effective_capacity: int,
-    config: DetectionConfig = DETECTION_CONFIG,
-) -> StationForecast | None:
-    """OLS line through (last_reported, value) since the last rebalance jump, projected
-    `indego_forecast_horizon_s` past `as_of`. None when the window is too short or flat."""
-    first_by_ts: dict[int, int] = {}
-    for ts, value in points:
-        first_by_ts.setdefault(ts, value)
-    pts = sorted(first_by_ts.items())
-
-    start, rebalance_reset = 0, False
-    for i in range(1, len(pts)):
-        if abs(pts[i][1] - pts[i - 1][1]) >= config.indego_rebalance_jump:
-            start, rebalance_reset = i, True
-    window = pts[start:]
-    if len(window) < config.indego_min_reports or window[-1][0] <= window[0][0]:
-        return None
-    delta = window[-1][1] - window[0][1]
-    if abs(delta) < config.indego_min_delta:
-        return None
-
-    t0 = window[0][0]
-    xs = [float(ts - t0) for ts, _ in window]
-    ys = [float(v) for _, v in window]
-    mean_x, mean_y = sum(xs) / len(xs), sum(ys) / len(ys)
-    sxx = sum((x - mean_x) ** 2 for x in xs)
-    slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True)) / sxx
-    intercept = mean_y - slope * mean_x
-    raw = intercept + slope * (as_of + config.indego_forecast_horizon_s - t0)
-    projected = min(max(raw, 0.0), float(max(effective_capacity, 0)))
-
-    sign = 1 if delta > 0 else -1
-    onset_ts = next(
-        (
-            window[i][0]
-            for i in range(1, len(window))
-            if (window[i][1] - window[i - 1][1]) * sign > 0
-        ),
-        None,
-    )
-    return StationForecast(
-        station_id=station_id,
-        series_kind=series_kind,
-        as_of=as_of,
-        current_value=window[-1][1],
-        projected_value=projected,
-        slope_per_s=slope,
-        delta=delta,
-        report_count=len(window),
-        onset_ts=onset_ts,
-        effective_capacity=effective_capacity,
-        rebalance_reset=rebalance_reset,
-    )
 
 
 def _dock_severity(projected: float, capacity: int) -> Severity | None:
