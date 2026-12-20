@@ -26,6 +26,7 @@ SCHEMA_TABLES: tuple[str, ...] = (
     "trip_spans",
     "curated_stop_times",
     "stop_station_adjacency",
+    "service_alerts",
 )
 
 TABLE_ORDER_BY: dict[str, str] = {
@@ -60,7 +61,14 @@ TABLE_ORDER_BY: dict[str, str] = {
         "arrival_sec, departure_sec"
     ),
     "stop_station_adjacency": "corridor_id, stop_id, station_id, distance_m",
+    "service_alerts": (
+        "alert_id, corridor_id, COALESCE(route_id, ''), tick_id, poll_id, received_at, "
+        "effect, cause, severity, header_text, description_text, url, active_start, active_end"
+    ),
 }
+
+# Fixture bundles recorded before service alerts existed load with this table empty.
+OPTIONAL_TABLES: tuple[str, ...] = ("service_alerts",)
 
 # Group repeated observations by entity so Parquet can encode the time series together.
 COMPACT_ENTITY_ORDER = {
@@ -208,6 +216,22 @@ CREATE TABLE IF NOT EXISTS stop_station_adjacency (
     station_id VARCHAR NOT NULL,
     distance_m DOUBLE NOT NULL
 );
+CREATE TABLE IF NOT EXISTS service_alerts (
+    tick_id VARCHAR NOT NULL,
+    poll_id VARCHAR NOT NULL,
+    received_at BIGINT NOT NULL,
+    alert_id VARCHAR NOT NULL,
+    corridor_id VARCHAR NOT NULL,
+    route_id VARCHAR,
+    effect VARCHAR NOT NULL,
+    cause VARCHAR,
+    severity VARCHAR NOT NULL,
+    header_text VARCHAR NOT NULL,
+    description_text VARCHAR,
+    url VARCHAR,
+    active_start BIGINT,
+    active_end BIGINT
+);
 """
 
 
@@ -304,23 +328,37 @@ def export_tables_to_parquet(
 
 
 def load_tables_from_parquet(
-    con: duckdb.DuckDBPyConnection, in_dir: Path, tables: Sequence[str] = SCHEMA_TABLES
+    con: duckdb.DuckDBPyConnection,
+    in_dir: Path,
+    tables: Sequence[str] = SCHEMA_TABLES,
+    *,
+    optional_tables: Sequence[str] = OPTIONAL_TABLES,
 ) -> dict[str, int]:
-    """Atomically replace each requested table from <in_dir>/<table>.parquet; return row counts."""
-    files: list[tuple[str, Path]] = []
-    for table in tables:
+    """Atomically replace each requested table from <in_dir>/<table>.parquet; return row counts.
+
+    Optional tables whose Parquet file is absent become empty, keeping older fixtures loadable.
+    """
+    requested = list(tables)
+    optional = set(optional_tables)
+    files: dict[str, Path] = {}
+    for table in requested:
         TABLE_ORDER_BY[table]  # reject names outside the schema before interpolating
         path = in_dir / f"{table}.parquet"
-        if not path.is_file():
+        if path.is_file():
+            files[table] = path
+        elif table not in optional:
             raise FileNotFoundError(f"missing required parquet file: {path}")
-        files.append((table, path))
 
     counts: dict[str, int] = {}
     con.execute("BEGIN")
     try:
-        for table, path in files:
+        for table in requested:
             con.execute(f"DELETE FROM {table}")
-            con.execute(f"INSERT INTO {table} BY NAME SELECT * FROM read_parquet(?)", [str(path)])
+            path = files.get(table)
+            if path is not None:
+                con.execute(
+                    f"INSERT INTO {table} BY NAME SELECT * FROM read_parquet(?)", [str(path)]
+                )
             row = con.execute(f"SELECT count(*) FROM {table}").fetchone()
             counts[table] = row[0] if row else 0
         con.execute("COMMIT")

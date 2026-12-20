@@ -88,6 +88,13 @@
           "recording_id": {
             "title": "Recording Id",
             "type": "string"
+          },
+          "service_alerts": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceAlert"
+            },
+            "title": "Service Alerts",
+            "type": "array"
           }
         },
         "required": [
@@ -667,6 +674,132 @@
         "title": "RecordingsIndex",
         "type": "object"
       },
+      "ServiceAlert": {
+        "properties": {
+          "alert_id": {
+            "title": "Alert Id",
+            "type": "string"
+          },
+          "cause": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cause"
+          },
+          "corridor_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Corridor Ids",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "effect": {
+            "title": "Effect",
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ends At"
+          },
+          "header": {
+            "title": "Header",
+            "type": "string"
+          },
+          "route_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Route Ids",
+            "type": "array"
+          },
+          "severity": {
+            "default": "warning",
+            "enum": [
+              "info",
+              "warning",
+              "severe"
+            ],
+            "title": "Severity",
+            "type": "string"
+          },
+          "starts_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts At"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "alert_id",
+          "effect",
+          "header"
+        ],
+        "title": "ServiceAlert",
+        "type": "object"
+      },
+      "ServiceAlertsPayload": {
+        "properties": {
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceAlert"
+            },
+            "title": "Alerts",
+            "type": "array"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          }
+        },
+        "title": "ServiceAlertsPayload",
+        "type": "object"
+      },
       "ShiftBrief": {
         "properties": {
           "actions": {
@@ -1202,6 +1335,24 @@
           }
         },
         "summary": "Replay Static"
+      }
+    },
+    "/api/service-alerts": {
+      "get": {
+        "operationId": "service_alerts_api_service_alerts_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAlertsPayload"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Service Alerts"
       }
     },
     "/api/state": {

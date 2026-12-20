@@ -20,6 +20,7 @@ from app.db import DatabaseWorker
 from app.feeds import (
     FeedFetchOutcome,
     decode_indego_station_status,
+    decode_service_alerts,
     decode_trip_updates,
     decode_vehicle_positions,
     fetch_feed,
@@ -29,6 +30,8 @@ from app.schemas import FeedName, PollRecord
 FeedFetcher = Callable[[], Awaitable[FeedFetchOutcome]]
 
 FEED_ORDER: tuple[FeedName, ...] = ("vehicles", "trip_updates", "station_status")
+SERVICE_ALERTS_FEED: FeedName = "service_alerts"
+ALL_FEED_ORDER: tuple[FeedName, ...] = (*FEED_ORDER, SERVICE_ALERTS_FEED)
 
 
 class TickResult(NamedTuple):
@@ -67,6 +70,7 @@ def _feed_url(cfg: Settings, feed: FeedName) -> str:
         "vehicles": cfg.septa_vehicles_url,
         "trip_updates": cfg.septa_trip_updates_url,
         "station_status": cfg.indego_station_status_url,
+        "service_alerts": cfg.septa_service_alerts_url,
     }[feed]
 
 
@@ -119,6 +123,11 @@ def _decode_and_commit(
                     t = decode_trip_updates(o.payload, curated_stop_ids)
                     header_ts, max_ts, count = t.header_ts, t.max_entity_ts, len(t.trip_rows)
                     decoded = [("trip_updates", t.trip_rows), ("stop_time_updates", t.stop_time_rows)]
+                elif o.feed == "service_alerts":
+                    a = decode_service_alerts(o.payload)
+                    header_ts, max_ts = a.header_ts, a.max_entity_ts
+                    count = len({row.alert_id for row in a.rows})
+                    decoded = [("service_alerts", a.rows)]
                 else:
                     s = decode_indego_station_status(o.payload)
                     header_ts, max_ts, count = s.header_ts, s.max_entity_ts, len(s.rows)
@@ -163,13 +172,18 @@ async def run_tick(
     cfg = settings or load_settings()
     per_feed_timeout = timeout_s if timeout_s is not None else cfg.feed_timeout_s
 
-    async def _run_all(active: Mapping[FeedName, FeedFetcher]) -> list[FeedFetchOutcome]:
+    async def _run_all(
+        active: Mapping[FeedName, FeedFetcher], order: Sequence[FeedName]
+    ) -> list[FeedFetchOutcome]:
         return await asyncio.gather(
-            *(_guarded(f, active[f], per_feed_timeout, clock) for f in FEED_ORDER)
+            *(_guarded(f, active[f], per_feed_timeout, clock) for f in order)
         )
 
     if fetchers is not None:
-        outcomes = await _run_all(fetchers)
+        order: tuple[FeedName, ...] = (
+            (*FEED_ORDER, SERVICE_ALERTS_FEED) if SERVICE_ALERTS_FEED in fetchers else FEED_ORDER
+        )
+        outcomes = await _run_all(fetchers, order)
     else:
 
         def _http_fetchers(c: httpx.AsyncClient) -> dict[FeedName, FeedFetcher]:
@@ -179,14 +193,14 @@ async def run_tick(
                         c, f, _feed_url(cfg, f), timeout_s=per_feed_timeout, clock=clock
                     )
                 )
-                for f in FEED_ORDER
+                for f in ALL_FEED_ORDER
             }
 
         if client is not None:
-            outcomes = await _run_all(_http_fetchers(client))
+            outcomes = await _run_all(_http_fetchers(client), ALL_FEED_ORDER)
         else:
             async with httpx.AsyncClient(follow_redirects=True) as own:
-                outcomes = await _run_all(_http_fetchers(own))
+                outcomes = await _run_all(_http_fetchers(own), ALL_FEED_ORDER)
 
     tick_closed_at = int(clock())
     resolved_tick_id = tick_id or f"tick_{tick_closed_at}_{uuid4().hex[:8]}"

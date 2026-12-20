@@ -15,6 +15,12 @@ from typing import Any
 import httpx
 from google.transit import gtfs_realtime_pb2 as rt
 
+from app.corridors import (
+    CURATED_ROUTE_IDS,
+    CURATED_STOP_IDS,
+    corridors_for_route,
+    corridors_for_stop,
+)
 from app.schemas import FeedName
 
 
@@ -73,6 +79,21 @@ class StopTimeUpdateRow:
 
 
 @dataclass(frozen=True, slots=True)
+class ServiceAlertRow:
+    alert_id: str
+    corridor_id: str
+    route_id: str | None
+    effect: str
+    cause: str | None
+    severity: str
+    header_text: str
+    description_text: str | None
+    url: str | None
+    active_start: int | None
+    active_end: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class StationStatusRow:
     station_id: str
     num_bikes_available: int
@@ -107,6 +128,13 @@ class DecodedTripUpdates:
     max_entity_ts: int | None
     trip_rows: list[TripUpdateRow]
     stop_time_rows: list[StopTimeUpdateRow]
+
+
+@dataclass(frozen=True, slots=True)
+class DecodedServiceAlerts:
+    header_ts: int | None
+    max_entity_ts: int | None
+    rows: list[ServiceAlertRow]
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,6 +250,126 @@ def decode_trip_updates(raw: bytes, curated_stop_ids: AbstractSet[str]) -> Decod
             )
     max_ts = _max([r.trip_ts for r in trip_rows])
     return DecodedTripUpdates(_header_ts(feed), max_ts, trip_rows, stop_rows)
+
+
+_ALERT_SEVERITY = {
+    "SEVERE": "severe",
+    "WARNING": "warning",
+    "INFO": "info",
+    "UNKNOWN_SEVERITY": "warning",
+}
+
+
+def _translated_text(translated: Any) -> str | None:
+    """English translation if present, else the first non-empty translation."""
+    fallback: list[str] = []
+    for translation in translated.translation:
+        text = translation.text.strip()
+        if not text:
+            continue
+        language = translation.language.lower()
+        if language == "" or language.startswith("en"):
+            return text
+        fallback.append(text)
+    return fallback[0] if fallback else None
+
+
+def _alert_active_period(
+    alert: Any, header_ts: int | None
+) -> tuple[bool, int | None, int | None]:
+    """Active at the feed header timestamp; no active_period means active indefinitely."""
+    periods = list(alert.active_period)
+    if not periods:
+        return True, None, None
+    active: list[tuple[int | None, int | None]] = []
+    for period in periods:
+        start = _opt(period, "start")
+        end = _opt(period, "end")
+        if (
+            header_ts is None
+            or (start is None or start <= header_ts)
+            and (end is None or end > header_ts)
+        ):
+            active.append((start, end))
+    if not active:
+        return False, None, None
+    starts = [start for start, _ in active if start is not None]
+    if any(end is None for _, end in active):
+        return True, (min(starts) if starts else None), None
+    ends = [end for _, end in active if end is not None]
+    return True, (min(starts) if starts else None), (max(ends) if ends else None)
+
+
+def _informed_entity_matches(alert: Any) -> set[tuple[str, str | None]]:
+    """Curated (corridor_id, route_id) associations; stop-only matches use a null route."""
+    route_matches: set[tuple[str, str]] = set()
+    stop_matches: set[str] = set()
+    for selector in alert.informed_entity:
+        route_id = _str(selector.route_id)
+        if route_id is None and selector.HasField("trip"):
+            route_id = _str(selector.trip.route_id)
+        if route_id is not None and route_id in CURATED_ROUTE_IDS:
+            route_matches.update((corridor_id, route_id) for corridor_id in corridors_for_route(route_id))
+        stop_id = _str(selector.stop_id)
+        if stop_id is not None and stop_id in CURATED_STOP_IDS:
+            stop_matches.update(corridors_for_stop(stop_id))
+    route_corridors = {corridor_id for corridor_id, _ in route_matches}
+    matches: set[tuple[str, str | None]] = set(route_matches)
+    matches.update((corridor_id, None) for corridor_id in stop_matches if corridor_id not in route_corridors)
+    return matches
+
+
+def decode_service_alerts(raw: bytes) -> DecodedServiceAlerts:
+    """Filter active alerts to curated Philadelphia corridors and route/stop matches."""
+    feed = _parse(raw)
+    header_ts = _header_ts(feed)
+    rows: list[ServiceAlertRow] = []
+    for index, entity in enumerate(feed.entity):
+        if entity.is_deleted or not entity.HasField("alert"):
+            continue
+        alert = entity.alert
+        active, active_start, active_end = _alert_active_period(alert, header_ts)
+        if not active:
+            continue
+        matches = _informed_entity_matches(alert)
+        if not matches:
+            continue
+        alert_id = _str(entity.id) or f"alert-{index}"
+        header_text = (
+            _translated_text(alert.header_text) if alert.HasField("header_text") else None
+        ) or "SEPTA service alert"
+        description_text = (
+            _translated_text(alert.description_text)
+            if alert.HasField("description_text")
+            else None
+        )
+        url = _translated_text(alert.url) if alert.HasField("url") else None
+        effect = rt.Alert.Effect.Name(alert.effect) if alert.HasField("effect") else "UNKNOWN_EFFECT"
+        cause = rt.Alert.Cause.Name(alert.cause) if alert.HasField("cause") else None
+        raw_severity = (
+            rt.Alert.SeverityLevel.Name(alert.severity_level)
+            if alert.HasField("severity_level")
+            else "UNKNOWN_SEVERITY"
+        )
+        severity = _ALERT_SEVERITY.get(raw_severity, "warning")
+        for corridor_id, route_id in sorted(matches, key=lambda m: (m[0], m[1] or "")):
+            rows.append(
+                ServiceAlertRow(
+                    alert_id=alert_id,
+                    corridor_id=corridor_id,
+                    route_id=route_id,
+                    effect=effect,
+                    cause=cause,
+                    severity=severity,
+                    header_text=header_text,
+                    description_text=description_text,
+                    url=url,
+                    active_start=active_start,
+                    active_end=active_end,
+                )
+            )
+    rows.sort(key=lambda r: (r.alert_id, r.corridor_id, r.route_id or ""))
+    return DecodedServiceAlerts(header_ts, None, rows)
 
 
 def _bike_split(s: dict[str, Any]) -> tuple[int, int]:

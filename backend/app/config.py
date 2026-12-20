@@ -58,6 +58,9 @@ class Settings:
         "https://www3.septa.org/gtfsrt/septa-pa-us/Vehicle/rtVehiclePosition.pb"
     )
     septa_trip_updates_url: str = "https://www3.septa.org/gtfsrt/septa-pa-us/Trip/rtTripUpdates.pb"
+    septa_service_alerts_url: str = (
+        "https://www3.septa.org/gtfsrt/septa-pa-us/Service/rtServiceAlerts.pb"
+    )
     septa_static_gtfs_url: str = "https://www3.septa.org/developer/gtfs_public.zip"
     indego_station_status_url: str = "https://gbfs.bcycle.com/2/bcycle_indego/station_status.json"
     indego_station_info_url: str = (
@@ -106,6 +109,9 @@ def load_settings() -> Settings:
         mode="live" if mode == "live" else "replay",
         septa_vehicles_url=env("SEPTA_VEHICLES_URL", d.septa_vehicles_url),
         septa_trip_updates_url=env("SEPTA_TRIP_UPDATES_URL", d.septa_trip_updates_url),
+        septa_service_alerts_url=env(
+            "SEPTA_SERVICE_ALERTS_URL", d.septa_service_alerts_url
+        ),
         septa_static_gtfs_url=env("SEPTA_STATIC_GTFS_URL", d.septa_static_gtfs_url),
         indego_station_status_url=env("INDEGO_STATION_STATUS_URL", d.indego_station_status_url),
         indego_station_info_url=env("INDEGO_STATION_INFO_URL", d.indego_station_info_url),

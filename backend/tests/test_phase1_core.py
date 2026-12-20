@@ -19,6 +19,7 @@ from google.transit import gtfs_realtime_pb2 as rt
 from app.config import DETECTION_CONFIG, Settings
 from app.corridors import CURATED_CORRIDORS, CURATED_ROUTE_IDS, CURATED_STOP_IDS
 from app.db import (
+    OPTIONAL_TABLES,
     SCHEMA_TABLES,
     DatabaseWorker,
     export_tables_to_parquet,
@@ -429,9 +430,13 @@ def test_fixture_loads_and_fits_budget(fixture_con: duckdb.DuckDBPyConnection):
     )
     assert _scalar(con, timestamp_cols) == 0
     for table in SCHEMA_TABLES:
+        path = FIXTURE / f"{table}.parquet"
+        if table in OPTIONAL_TABLES:
+            assert not path.exists()
+            assert _scalar(con, f"SELECT count(*) FROM {table}") == 0
+            continue
         types = [
-            r[1]
-            for r in con.execute(f"DESCRIBE SELECT * FROM '{FIXTURE / table}.parquet'").fetchall()
+            r[1] for r in con.execute(f"DESCRIBE SELECT * FROM '{path}'").fetchall()
         ]
         assert not any(t.startswith("TIMESTAMP") for t in types), table
 

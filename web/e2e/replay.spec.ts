@@ -13,6 +13,7 @@ test("static entry loads the default export even when the URL asks for live", as
   await expect(page.getByRole("button", { name: "Live", exact: true })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Replay", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: /Switch recording, Seeded demo/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Service alerts" })).toHaveCount(0);
   await expectFrameAt(page, manifest.first_selectable_as_of);
   await expectCopiedLink(page,
     new URL(`/?mode=replay&recording=${id}&asOf=${manifest.first_selectable_as_of}`, page.url()).href,

@@ -13,7 +13,7 @@ def _round4(v: float) -> float:
 
 RoundedFloat = Annotated[float, AfterValidator(_round4)]
 
-FeedName = Literal["vehicles", "trip_updates", "station_status"]
+FeedName = Literal["vehicles", "trip_updates", "station_status", "service_alerts"]
 
 EvidenceKind = Literal[
     "suspected_ghost",
@@ -179,6 +179,28 @@ class EvidenceRecord(BaseModel):
     relationship: Literal["associated_with"] | None = None
 
 
+AlertSeverity = Literal["info", "warning", "severe"]
+
+
+class ServiceAlert(BaseModel):
+    alert_id: str
+    corridor_ids: list[str] = Field(default_factory=list)
+    route_ids: list[str] = Field(default_factory=list)
+    effect: str
+    cause: str | None = None
+    severity: AlertSeverity = "warning"
+    header: str
+    description: str | None = None
+    url: str | None = None
+    starts_at: int | None = None
+    ends_at: int | None = None
+
+
+class ServiceAlertsPayload(BaseModel):
+    as_of: int | None = None
+    alerts: list[ServiceAlert] = Field(default_factory=list)
+
+
 class CorridorFrame(BaseModel):
     frame_id: str
     recording_id: str
@@ -189,6 +211,7 @@ class CorridorFrame(BaseModel):
     gate_status: dict[str, str] = Field(default_factory=dict)
     corridor_ids: list[str] = Field(default_factory=list)
     evidence: list[EvidenceRecord] = Field(default_factory=list)
+    service_alerts: list[ServiceAlert] = Field(default_factory=list)
 
 
 class ShiftBrief(BaseModel):

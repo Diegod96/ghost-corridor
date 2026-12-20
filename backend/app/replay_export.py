@@ -26,6 +26,7 @@ from app.schemas import (
     RecordingSummary,
     StaticPayload,
 )
+from app.service_alerts import alerts_for_frame
 
 logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -66,7 +67,9 @@ def load_replay_recordings(
             load_tables_from_parquet(con, rec_dir)
             static_payload = build_static_payload(con)
             frames = tuple(
-                compute_frame(con, t.tick_closed_at, recording_id=manifest.recording_id)
+                compute_frame(con, t.tick_closed_at, recording_id=manifest.recording_id).model_copy(
+                    update={"service_alerts": alerts_for_frame(con, t.tick_closed_at)}
+                )
                 for t in manifest.ticks
             )
             recordings.append(ReplayRecording(manifest, static_payload, frames, rec_dir))
@@ -85,7 +88,10 @@ def _replay_inputs_digest(fixtures_dir: Path) -> str:
     digest = hashlib.sha256()
     fixture_names = ("manifest.json", *(f"{table}.parquet" for table in SCHEMA_TABLES))
     fixture_files = [
-        path / name for path in find_recording_dirs(fixtures_dir) for name in fixture_names
+        path / name
+        for path in find_recording_dirs(fixtures_dir)
+        for name in fixture_names
+        if (path / name).is_file()
     ]
     backend_files = [BACKEND_DIR / "uv.lock", *sorted((BACKEND_DIR / "app").glob("*.py"))]
     for root, paths in ((BACKEND_DIR, backend_files), (fixtures_dir, fixture_files)):
