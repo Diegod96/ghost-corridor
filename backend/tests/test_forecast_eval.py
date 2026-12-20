@@ -6,6 +6,7 @@ import duckdb
 import pytest
 
 from app.db import export_tables_to_parquet, open_connection
+from app.forecast import forecast_station_series
 from scripts.eval_forecast import evaluate_connection, main
 
 # UTC midnight is still the previous Philadelphia day.
@@ -41,6 +42,35 @@ def _put(
             received if reported is None else reported,
         ],
     )
+
+
+def test_flat_and_inconsistent_windows_fall_back_to_persistence():
+    flat = [(60 * i, 10) for i in range(5)]
+    forecast = forecast_station_series(
+        "flat", "bikes", flat, as_of=240, effective_capacity=20
+    )
+    assert forecast is not None
+    assert (forecast.projected_value, forecast.delta, forecast.onset_ts) == (10.0, 0, None)
+
+    noisy = [10, 10, 10, 9, 9, 8, 8, 8, 8, 9, 9, 8, 8, 8, 8]
+    points = [(60 * i, value) for i, value in enumerate(noisy)]
+    forecast = forecast_station_series(
+        "noisy", "bikes", points, as_of=840, effective_capacity=20
+    )
+    assert forecast is not None
+    assert forecast.delta == -2
+    assert forecast.projected_value == forecast.current_value == 8.0
+
+
+def test_consistent_full_window_trend_is_projected():
+    points = [(60 * i, 40 - i) for i in range(15)]
+    forecast = forecast_station_series(
+        "ramp", "bikes", points, as_of=840, effective_capacity=50
+    )
+    assert forecast is not None
+    assert forecast.current_value == 26
+    assert forecast.projected_value == pytest.approx(11.0)
+    assert forecast.rebalance_reset is False
 
 
 def test_duplicate_ticks_and_repeated_station_reports_do_not_add_weight():

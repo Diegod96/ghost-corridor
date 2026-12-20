@@ -23,7 +23,7 @@ sys.path.insert(0, str(BACKEND_DIR))
 
 from app.config import DETECTION_CONFIG, DetectionConfig
 from app.db import load_tables_from_parquet, open_connection
-from app.detector import SeriesKind, forecast_station_series
+from app.forecast import SeriesKind, forecast_station_series
 
 DEFAULT_FIXTURE = BACKEND_DIR.parent / "fixtures" / "rush-hour-phl"
 MATCH_TOLERANCE_S = 60
