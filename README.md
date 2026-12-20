@@ -7,15 +7,15 @@ A Philadelphia transit operations workbench that tracks SEPTA bus feeds (GTFS st
 ![Backend](https://img.shields.io/badge/Backend-FastAPI_%7C_DuckDB_2.0_%7C_pydantic--ai-0f172a)
 ![Frontend](https://img.shields.io/badge/Frontend-React_19_%7C_TypeScript_%7C_MapLibre_v6-1d4ed8)
 
-**▶ [Try the Interactive Rush-Hour Replay (No Sign-In)](https://ghost-corridor-demo.clutch-court.workers.dev)**
+**▶ [Try the Interactive Replay (No Sign-In)](https://ghost-corridor-demo.clutch-court.workers.dev)**
 
 The **Seeded demo** simulates SEPTA vehicle positions and trip updates from the published weekday bus schedule. It uses a snapshot of Indego station data as its baseline and scripts the bus incidents and changes in dock availability shown below.
 
-In Replay, open the recording picker beside Live and choose **Observed recording** for the [December 11 evening capture](docs/observed-replay.md). Select a numbered pin repeatedly to cycle through nearby reports. The incident list also includes reports without map locations. Open a handoff brief and select a citation to return to its recorded time and evidence.
+In Replay, open the recording picker in the header and choose **Observed recording** for the [December 11 evening capture](docs/observed-replay.md). Select a numbered pin repeatedly to cycle through nearby reports. The incident list also includes reports without map locations. Open a handoff brief and select a citation to return to its recorded time and evidence.
 
-For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev/?mode=live), which polls SEPTA and Indego every 60 seconds.
+For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev/?mode=live), which polls SEPTA vehicles, trip updates, and service alerts plus Indego every 60 seconds.
 
-![GhostCorridor rush-hour replay walkthrough](docs/media/demo-walkthrough.gif)
+![GhostCorridor replay walkthrough showing the recording picker, observed recording, numbered map pins, and cited handoff brief](docs/media/demo-walkthrough.gif)
 
 ## By the Numbers
 
@@ -25,8 +25,9 @@ For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev
 | Simulated vehicle positions | `1,643` distinct trips across `1,001` simulated vehicle IDs |
 | Philadelphia map coverage | `4` corridors, `254` SEPTA stops, `327` Indego stations |
 | Seeded replay | `60` minutes with `30` selectable ticks after warmup |
+| Observed replay | `60` minutes with `30` selectable ticks; `125` active incidents on its first selectable frame, `90` without map locations |
 | Deterministic evidence kinds | `10`, produced by `5` DuckDB passes |
-| Offline verification | `pytest` covers ingestion, detection, replay, and the API. CI also checks OpenAPI-to-TypeScript schema drift. |
+| Offline verification | `pytest` covers ingestion, detection, service alerts, replay, and the API. CI also runs Playwright browser tests and checks OpenAPI-to-TypeScript schema drift. |
 | Demo hosting cost | `$0/mo` static replay on Cloudflare Workers |
 
 ## Jump to a Seeded Incident
@@ -55,10 +56,10 @@ flowchart LR
 
 | Decision | Details |
 | --- | --- |
-| **Deterministic DuckDB detection, never guessed by an LLM** | Thresholds live in `backend/app/config.py` and are applied in `backend/app/detector.py`. `late` means more than 600 s behind schedule. `stalled` means late and less than 50 m of movement over 3 polls, outside a 150 m terminal buffer. `suspected_ghost` means 4 consecutive missing GPS polls mid-trip, after a 300 s start grace and before a 180 s end grace, skipping canceled trips and trips that still have live predictions. `bunching` fires when the predicted gap is under max(120 s, 25% of headway) on headways of 900 s or less. Indego docks get 15-minute OLS `dock_starvation` / `dock_overflow` forecasts, and `coincident_pressure` links bus and dock problems on the same corridor. |
+| **Deterministic DuckDB detection, never guessed by an LLM** | Thresholds live in `backend/app/config.py` and are applied in `backend/app/detector.py`. `late` means more than 600 s behind schedule. `stalled` means late and less than 50 m of movement over 3 polls, outside a 150 m terminal buffer. `suspected_ghost` means 4 consecutive missing GPS polls mid-trip, after a 300 s start grace and before a 180 s end grace, skipping canceled trips and trips that still have live predictions. `bunching` fires when the predicted gap is under max(120 s, 25% of headway) on headways of 900 s or less. Indego docks get 15-minute `dock_starvation` / `dock_overflow` forecasts from `backend/app/forecast.py` that anchor on the latest count, apply a damped OLS trend only for confirmed one-directional moves, and otherwise fall back to persistence; `coincident_pressure` links bus and dock problems on the same corridor. |
 | **Grounding-checked copilot that works with more than one AI vendor** | The `pydantic-ai` model is swappable (`anthropic` or `openai`) through config. `validate_brief_grounding` rejects unknown `evidence_ids`, numbers it cannot find in the evidence, and causal wording by raising `ModelRetry`. On timeout, provider error, or the per-IP and daily rate caps, it falls back to `build_template_brief`. |
 | **Python and TypeScript contracts checked in CI** | `make verify` diffs FastAPI's OpenAPI schema against `web/openapi.json` and checks the `openapi-typescript` generated types, along with `ruff`, `ty`, `pytest`, `tsc`, and `vite build`. |
-| **Offline rush-hour replay fixtures** | The bundled fixture gives the offline test suite and static demo a repeatable set of Philadelphia scenarios without fetching transit feeds. |
+| **Offline rush-hour replay fixtures** | The bundled fixtures include a schedule-seeded weekday rush hour and a recorded December 11 evening capture, giving tests and the static demo repeatable Philadelphia scenarios without fetching transit feeds. |
 | **One UI, two deployment targets** | A single React 19 + Vite 8 codebase keeps its state in the URL (`mode`, `recording`, `asOf`, `corridor`, `selected`). It ships either as `$0/mo` Cloudflare Workers static assets (`VITE_STATIC_DEMO=true`) or as a live-polling single-origin container (`Dockerfile` + `fly.toml`). |
 
 ## Light & Dark Interface
@@ -66,7 +67,7 @@ flowchart LR
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/screenshot-dark.png">
   <source media="(prefers-color-scheme: light)" srcset="docs/media/screenshot-light.png">
-  <img alt="GhostCorridor Philadelphia workbench showing Route 21 ghost bus, Indego dock starvation, and grounded shift-handoff brief" src="docs/media/screenshot-dark.png">
+  <img alt="GhostCorridor Philadelphia workbench showing the recording picker, a mapped Route 21 suspected ghost bus, and a shift-handoff brief citing Suspected ghost bus, Service gap and dock pressure, and Low bikes" src="docs/media/screenshot-dark.png">
 </picture>
 
 ## Local Quickstart
@@ -98,7 +99,7 @@ make verify-browser
 
 On a fresh Linux machine, add `--with-deps` to the install command to include system libraries. The `verify` workflow runs both checks on pull requests to `develop` and `main`.
 
-Playwright builds both modes and starts its own loopback servers on ports `41773` and `41774`. Static replay uses the production exporter and both checked-in Philadelphia recordings. Live browser tests use scripted local API responses and a virtual clock for polling. The suite blocks public requests. Most tests force the WebGL fallback, and the map interaction test uses Chromium’s software renderer. Neither requires live feeds, external tiles, a GPU, or provider credentials.
+Playwright builds both modes and starts its own loopback servers on ports `41773` and `41774`. Static replay uses the production exporter and both checked-in Philadelphia recordings. Live browser tests use scripted local API responses and a virtual clock for polling. The suite blocks public requests. Most tests force the WebGL fallback, and the map interaction test uses Chromium’s software renderer. The checks need no live feeds, external tiles, GPU, or provider credentials.
 
 To run one project, use `pnpm --dir web test:e2e --project static-replay` or replace `static-replay` with `live-ui`. Failure screenshots and traces are saved under `web/test-results/` and uploaded by CI. Open a trace with `pnpm exec playwright show-trace` from `web/`, passing the path to the trace ZIP.
 
