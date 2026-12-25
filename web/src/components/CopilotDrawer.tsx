@@ -19,6 +19,8 @@ export interface CopilotDrawerProps {
   activeCorridor: string | null;
   selectedEvidenceId: string | null;
   brief: ShiftBrief | null;
+  /** The SEPTA alert feed was down when this brief was requested. */
+  alertsFeedDown: boolean;
   briefLoading: boolean;
   briefError: string | null;
   briefCorridorId: string;
@@ -60,6 +62,7 @@ export function CopilotDrawer({
   activeCorridor,
   selectedEvidenceId,
   brief,
+  alertsFeedDown,
   briefLoading,
   briefError,
   briefCorridorId,
@@ -207,16 +210,21 @@ export function CopilotDrawer({
               })}
             </div>
           ) : null}
-          {brief.service_alerts && brief.service_alerts.length > 0 ? (
+          {alertsFeedDown || brief.service_alerts?.length ? (
             <section className="copilot-alerts" aria-label="SEPTA-reported alerts">
               <h4>SEPTA-reported alerts</h4>
-              <p>Copied from SEPTA's alert feed. These are not detector evidence.</p>
-              <ul>
-                {brief.service_alerts.map((alert) => (
-                  <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
-                    referenceTime={brief.as_of} />
-                ))}
-              </ul>
+              {alertsFeedDown && <p>SEPTA's alert feed was not updating, so alerts may be missing or out of date.</p>}
+              {brief.service_alerts?.length ? (
+                <>
+                  <p>Copied from SEPTA's alert feed. These are not detector evidence.</p>
+                  <ul>
+                    {brief.service_alerts.map((alert) => (
+                      <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
+                        referenceTime={brief.as_of} />
+                    ))}
+                  </ul>
+                </>
+              ) : null}
             </section>
           ) : null}
           <code className="copilot-pinned-frame">{brief.frame_id}</code>

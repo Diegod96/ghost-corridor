@@ -25,7 +25,7 @@ from app.copilot import CopilotService, LiveModeDisabledError, apply_startup_mod
 from app.db import DatabaseWorker, load_tables_from_parquet
 from app.detector import CITYWIDE
 from app.gtfs_etl import STATIC_TABLES, build_static_payload
-from app.poller import FrameRingBuffer, query_duckdb_memory_mb
+from app.poller import FrameRingBuffer, LivePoller, query_duckdb_memory_mb
 from app.replay_export import load_replay_recordings, resolve_default_recording_id
 from app.schemas import (
     BriefRequest,
@@ -41,7 +41,6 @@ from app.schemas import (
     ShiftBrief,
     StaticPayload,
 )
-from app.service_alerts import ServiceAlertsPoller
 from app.static_refresh import StaticSnapshot, default_static_initializer, run_static_refresh
 from app.tick import FeedFetcher
 
@@ -65,7 +64,7 @@ class AppRuntime:
     live_db: DatabaseWorker | None = None
     live_static: StaticSnapshot | None = None
     live_duckdb_memory_mb: float | None = None
-    poller: ServiceAlertsPoller | None = None
+    poller: LivePoller | None = None
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @property
@@ -186,7 +185,7 @@ def create_app(
                 )
                 client = runtime.http_client = httpx.AsyncClient(follow_redirects=True)
                 mismatch = asyncio.Event()
-                runtime.poller = ServiceAlertsPoller(
+                runtime.poller = LivePoller(
                     db,
                     cfg,
                     runtime.ring_buffer,

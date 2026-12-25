@@ -263,7 +263,19 @@ test("a live brief lists SEPTA-reported alerts apart from its cited evidence", a
   } satisfies ShiftBrief;
   const api = (path: string) => new URL(`/api/${path}`, baseURL).href;
   await page.route(api("static"), (route) => route.fulfill({ json: staticPayload }));
-  await page.route(api("health"), (route) => route.fulfill({ status: 503 }));
+  let alertFeed: "healthy" | "degraded" = "healthy";
+  await page.route(api("health"), (route) => route.fulfill({
+    json: {
+      status: "ok",
+      mode: "live",
+      duckdb_version: "test-fixture",
+      core_ready: true,
+      linkage_ready: true,
+      feeds: { ...ready.feed_health, service_alerts: { status: alertFeed, ok: alertFeed === "healthy" } },
+      ring_buffer_size: 1,
+      schedule_mismatch: false,
+    } satisfies HealthResponse,
+  }));
   await page.route(api("service-alerts"), (route) => route.fulfill({ status: 503 }));
   await page.route(api("state"), (route) => route.fulfill({ json: ready }));
   await page.route(api("brief"), (route) => route.fulfill({ json: brief }));
@@ -286,9 +298,20 @@ test("a live brief lists SEPTA-reported alerts apart from its cited evidence", a
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
   }
 
-  brief.service_alerts = [];
+  // The API omits the field when there are no alerts.
+  delete (brief as ShiftBrief).service_alerts;
   await page.getByRole("button", { name: "Incidents", exact: true }).click();
   await page.getByRole("button", { name: "Generate Brief" }).click();
   await expect(page.getByRole("group", { name: "Cited evidence" })).toBeVisible();
-  await expect(page.getByRole("region", { name: "SEPTA-reported alerts" })).toHaveCount(0);
+  const alerts = page.getByRole("region", { name: "SEPTA-reported alerts" });
+  await expect(alerts).toHaveCount(0);
+
+  // An outage must not read as "no alerts".
+  alertFeed = "degraded";
+  await page.clock.fastForward(15_000);
+  await expect(async () => {
+    await page.getByRole("button", { name: "Generate Brief" }).click();
+    await expect(alerts).toContainText("alerts may be missing or out of date", { timeout: 500 });
+  }).toPass();
+  await expect(alerts.getByRole("listitem")).toHaveCount(0);
 });

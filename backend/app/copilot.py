@@ -64,7 +64,7 @@ def allowed_evidence(frame: CorridorFrame, corridor_id: str) -> list[EvidenceRec
 
 
 def corridor_alerts(frame: CorridorFrame, corridor_id: str) -> list[ServiceAlert]:
-    """SEPTA-reported alerts active on corridor_id at the frame's as_of, most severe first."""
+    """SEPTA-reported alerts active on corridor_id at as_of, in the frame's order."""
     return [
         a for a in frame.service_alerts if corridor_id == ALL_CORRIDORS or corridor_id in a.corridor_ids
     ]
@@ -449,6 +449,9 @@ class CopilotService:
             self.settings.mode, request_mode, origin, self.settings.allow_replay_ai
         )
         if decision == "template" or self._agent is None or self.resolved is None:
+            return build_template_brief(frame, corridor_id)
+        if corridor_alerts(frame, corridor_id) and not allowed_evidence(frame, corridor_id):
+            # The model cannot see alerts, so it could call this corridor quiet above a severe one.
             return build_template_brief(frame, corridor_id)
 
         if decision == "llm_replay":

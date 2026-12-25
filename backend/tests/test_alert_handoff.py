@@ -20,6 +20,7 @@ from app.main import create_app
 from app.schemas import (
     CorridorFrame,
     EvidenceRecord,
+    FeedHealthStatus,
     HealthResponse,
     PollRecord,
     ServiceAlert,
@@ -219,6 +220,37 @@ def test_live_health_and_briefs_follow_active_empty_expired_and_failed_alerts(tm
     _live(tmp_path, feeds, scenario)
 
 
+def test_brief_response_pins_alerts_to_its_frame_and_omits_the_field_when_empty(tmp_path: Path):
+    feeds = Feeds()
+
+    async def scenario(client: httpx.AsyncClient, step: Step) -> None:
+        async def brief(frame: CorridorFrame) -> dict[str, Any]:
+            body = {"mode": "live", "frame_id": frame.frame_id, "corridor_id": "broad"}
+            return (await client.post("/api/brief", json=body)).json()
+
+        _, first, _ = await step()
+        feeds.t, feeds.alerts = feeds.t + 60, lambda ts: _alerts_pb(ts, empty=True)
+        _, second, _ = await step()
+        assert [a["alert_id"] for a in (await brief(first))["service_alerts"]] == ["D1"]
+        assert "service_alerts" not in await brief(second)
+
+    _live(tmp_path, feeds, scenario)
+
+
+def test_replay_health_reports_the_alert_feed_as_unknown(tmp_path: Path):
+    app = create_app(Settings(mode="replay", fixtures_dir=tmp_path))
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(transport=transport, base_url="http://test") as client,
+        ):
+            assert (await _health(client)).feeds["service_alerts"] == FeedHealthStatus()
+
+    asyncio.run(run())
+
+
 def test_an_alerts_outage_never_changes_readiness(tmp_path: Path):
     def run(alerts: Callable[[int], bytes] | str) -> list[dict[str, Any]]:
         feeds, seen = Feeds(), []
@@ -342,6 +374,15 @@ def test_llm_brief_carries_alerts_it_never_saw_and_cannot_borrow_their_numbers()
     brief, calls = _llm_brief(_frame(), "Detour via 9th St")
     assert (brief.source, calls) == ("template", 2)
     assert brief.service_alerts == [ALERT]
+
+
+def test_alerts_without_evidence_skip_the_model_that_cannot_see_them():
+    frame = _frame(evidence=False)
+    brief, calls = _llm_brief(frame, "All quiet")
+    assert calls == 0
+    assert brief == build_template_brief(frame, "broad")
+    brief, calls = _llm_brief(_frame(evidence=False, alerts=False), "All quiet")
+    assert (brief.source, calls) == ("llm", 1)
 
 
 # --- recorder --------------------------------------------------------------------------------

@@ -8,7 +8,7 @@ import contextlib
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 
 import duckdb
 import httpx
@@ -16,7 +16,14 @@ import httpx
 from app.config import DETECTION_CONFIG, DetectionConfig, Settings
 from app.db import DatabaseWorker
 from app.detector import compute_frame
-from app.schemas import CorridorFrame, FeedName, LiveHealth, PollRecord
+from app.schemas import (
+    CorridorFrame,
+    FeedHealthStatus,
+    FeedName,
+    LiveHealth,
+    ServiceAlertsPayload,
+)
+from app.service_alerts import alert_feed_health, next_alert_feed, refresh_live_alerts
 from app.tick import FeedFetcher, run_tick
 
 logger = logging.getLogger(__name__)
@@ -113,6 +120,8 @@ class LivePoller:
         self.config = config
         self.on_schedule_mismatch = on_schedule_mismatch
         self.last_duckdb_memory_mb: float | None = None
+        self.alerts = ServiceAlertsPayload()
+        self._alert_feed = FeedHealthStatus()
         self._lock = asyncio.Lock()
         self._stop = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
@@ -120,12 +129,6 @@ class LivePoller:
         self._last_attempt_at: int | None = None
         self._last_success_at: int | None = None
         self._consecutive_failures = 0
-
-    def _enrich_frame(
-        self, con: duckdb.DuckDBPyConnection, frame: CorridorFrame, polls: Sequence[PollRecord]
-    ) -> CorridorFrame:
-        """Hook for non-detector context, run on the DB thread before the frame is published."""
-        return frame
 
     async def poll_once(self) -> CorridorFrame | None:
         """Run one tick and publish its frame; returns None if a tick is already running."""
@@ -144,15 +147,21 @@ class LivePoller:
                     clock=self.clock,
                 )
 
-                def _detect(con: duckdb.DuckDBPyConnection) -> tuple[CorridorFrame, float | None]:
+                def _detect(
+                    con: duckdb.DuckDBPyConnection,
+                ) -> tuple[CorridorFrame, ServiceAlertsPayload, float | None]:
+                    cutoff = tick.tick_closed_at - retention
                     frame = compute_frame(
                         con, tick.tick_closed_at, recording_id="live", config=config
                     )
-                    frame = self._enrich_frame(con, frame, tick.polls)
-                    prune_live_history(con, cutoff_epoch=tick.tick_closed_at - retention)
-                    return frame, query_duckdb_memory_mb(con)
+                    alerts = refresh_live_alerts(con, frame.as_of, cutoff_epoch=cutoff)
+                    prune_live_history(con, cutoff_epoch=cutoff)
+                    return frame, alerts, query_duckdb_memory_mb(con)
 
-                frame, mem_mb = await self.db.run(_detect)
+                frame, alerts, mem_mb = await self.db.run(_detect)
+                frame = frame.model_copy(update={"service_alerts": alerts.alerts})
+                self.alerts = alerts
+                self._alert_feed = next_alert_feed(self._alert_feed, tick.polls)
                 self.ring_buffer.push(frame)
             except Exception:
                 self._consecutive_failures += 1
@@ -169,6 +178,11 @@ class LivePoller:
             ):
                 self.on_schedule_mismatch()
             return frame
+
+    def alerts_health(self) -> FeedHealthStatus:
+        return alert_feed_health(
+            self._alert_feed, int(self.clock()), self.config.septa_freshness_s
+        )
 
     def health(self, frame: CorridorFrame | None) -> LiveHealth:
         """Report progress and frame freshness from the event loop without waiting for a tick."""

@@ -277,7 +277,10 @@ export interface components {
             duckdb_memory_mb?: number | null;
             /** Duckdb Version */
             duckdb_version: string;
-            /** Feeds */
+            /**
+             * Feeds
+             * @description Core feeds as of the latest frame, plus service_alerts, which is informational and aged at request time from its last good header.
+             */
             feeds?: {
                 [key: string]: components["schemas"]["FeedHealthStatus"];
             };

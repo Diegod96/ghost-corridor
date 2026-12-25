@@ -11,9 +11,7 @@ from typing import Any
 import duckdb
 
 from app.config import DETECTION_CONFIG
-from app.poller import LivePoller
 from app.schemas import (
-    CorridorFrame,
     FeedHealthStatus,
     PollRecord,
     ServiceAlert,
@@ -140,56 +138,41 @@ def alerts_for_frame(con: duckdb.DuckDBPyConnection, as_of: int) -> list[Service
     return active_alerts_payload(con, as_of).alerts
 
 
-class ServiceAlertsPoller(LivePoller):
-    """LivePoller that attaches active alerts to each frame and tracks the alert feed's health.
-
-    Both attributes are replaced whole on the DB thread and only read by HTTP handlers.
-    """
-
-    alerts = ServiceAlertsPayload()
-    _feed = FeedHealthStatus()
-
-    def _enrich_frame(
-        self, con: duckdb.DuckDBPyConnection, frame: CorridorFrame, polls: Sequence[PollRecord]
-    ) -> CorridorFrame:
-        try:
-            poll = next((p for p in polls if p.feed == "service_alerts"), None)
-            if poll is not None:
-                self._feed = FeedHealthStatus(
-                    ok=poll.ok,
-                    last_completed_at=poll.completed_at,
-                    # A failed poll has no header, so keep the age of the last good one.
-                    last_header_ts=poll.header_ts if poll.ok else self._feed.last_header_ts,
-                    error_code=poll.error_code,
-                )
-            self.alerts = self._refresh_alerts(con, frame.as_of)
-            return frame.model_copy(update={"service_alerts": self.alerts.alerts})
-        except Exception:
-            logger.exception("service alerts snapshot refresh failed")
-            return frame
-
-    def alerts_health(self) -> FeedHealthStatus:
-        """Alert feed status with its age at request time. Informational: it gates nothing."""
-        feed = self._feed
-        if feed.last_completed_at is None:
-            return feed
-        header_ts = feed.last_header_ts
-        age = max(0, int(self.clock()) - header_ts) if header_ts is not None else None
-        healthy = feed.ok and age is not None and age <= self.config.septa_freshness_s
-        return feed.model_copy(
-            update={
-                "status": "healthy" if healthy else "degraded",
-                "age_s": age,
-                "error_code": feed.error_code or (None if healthy else "stale"),
-            }
-        )
-
-    def _refresh_alerts(
-        self, con: duckdb.DuckDBPyConnection, as_of: int
-    ) -> ServiceAlertsPayload:
-        cutoff = as_of - self.settings.live_history_retention_s
-        try:
-            con.execute("DELETE FROM service_alerts WHERE received_at < ?", [cutoff])
-        except duckdb.Error:
-            pass
+def refresh_live_alerts(
+    con: duckdb.DuckDBPyConnection, as_of: int, *, cutoff_epoch: int
+) -> ServiceAlertsPayload:
+    """Prune old alert rows and read the active ones. Never raises: alerts are optional."""
+    try:
+        con.execute("DELETE FROM service_alerts WHERE received_at < ?", [cutoff_epoch])
         return active_alerts_payload(con, as_of)
+    except Exception:
+        logger.exception("service alerts snapshot refresh failed")
+        return ServiceAlertsPayload()
+
+
+def next_alert_feed(previous: FeedHealthStatus, polls: Sequence[PollRecord]) -> FeedHealthStatus:
+    """Record the tick's alert poll. A failed poll has no header, so keep the last good one."""
+    poll = next((p for p in polls if p.feed == "service_alerts"), None)
+    if poll is None:
+        return previous
+    return FeedHealthStatus(
+        ok=poll.ok,
+        last_completed_at=poll.completed_at,
+        last_header_ts=poll.header_ts if poll.ok else previous.last_header_ts,
+        error_code=poll.error_code,
+    )
+
+
+def alert_feed_health(feed: FeedHealthStatus, now: int, freshness_s: int) -> FeedHealthStatus:
+    """Alert feed status with its age at `now`. Informational: it gates nothing."""
+    if feed.last_completed_at is None:
+        return feed
+    age = max(0, now - feed.last_header_ts) if feed.last_header_ts is not None else None
+    healthy = feed.ok and age is not None and age <= freshness_s
+    return feed.model_copy(
+        update={
+            "status": "healthy" if healthy else "degraded",
+            "age_s": age,
+            "error_code": feed.error_code or (None if healthy else "stale"),
+        }
+    )

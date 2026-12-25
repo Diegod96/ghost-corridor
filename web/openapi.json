@@ -361,6 +361,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/FeedHealthStatus"
             },
+            "description": "Core feeds as of the latest frame, plus service_alerts, which is informational and aged at request time from its last good header.",
             "title": "Feeds",
             "type": "object"
           },
