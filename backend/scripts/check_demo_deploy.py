@@ -1,6 +1,6 @@
 """Check that the public static demo serves the recordings in a local demo build. Read-only.
 
-Usage: uv run --directory backend python scripts/check_demo_deploy.py [--build-dir DIR] [--url URL]
+Usage: uv run --directory backend python scripts/check_demo_deploy.py [--url URL]
 """
 
 import argparse
@@ -19,6 +19,8 @@ def find_mismatches(client: httpx.Client, build_dir: Path) -> list[str]:
     """Compare the public index and every manifest in the build with the local files."""
     index_url = "/demo/index.json"
     index = json.loads((build_dir / index_url.lstrip("/")).read_text())
+    if not index["recordings"]:
+        raise ValueError("the demo build has no recordings")
     problems: list[str] = []
     for url in (index_url, *(r["manifest_url"] for r in index["recordings"])):
         expected = json.loads((build_dir / url.lstrip("/")).read_text())
@@ -38,7 +40,7 @@ def check_deploy(client: httpx.Client, build_dir: Path, *, attempts: int, delay:
     for attempt in range(1, attempts + 1):
         problems = find_mismatches(client, build_dir)
         if not problems:
-            print("Public demo matches the build.")
+            print("The public index and manifests match the build.")
             return True
         print(f"Attempt {attempt}/{attempts}:", *problems, sep="\n  ", file=sys.stderr)
         if attempt < attempts:
@@ -48,11 +50,10 @@ def check_deploy(client: httpx.Client, build_dir: Path, *, attempts: int, delay:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--build-dir", type=Path, default=BUILD_DIR, help="built web/dist")
     parser.add_argument("--url", default=DEMO_URL)
     args = parser.parse_args()
     with httpx.Client(base_url=args.url, timeout=10) as client:
-        return 0 if check_deploy(client, args.build_dir, attempts=6, delay=10) else 1
+        return 0 if check_deploy(client, BUILD_DIR, attempts=6, delay=10) else 1
 
 
 if __name__ == "__main__":

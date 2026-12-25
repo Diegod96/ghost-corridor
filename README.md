@@ -106,7 +106,7 @@ To run one project, use `pnpm --dir web test:e2e --project static-replay` or rep
 ## Deployment
 
 - **Static replay demo ($0/mo):** `make export-demo` builds `web/dist` with `VITE_STATIC_DEMO=true` and writes the replay JSON to `web/dist/demo`. `make deploy-demo` then ships it to Cloudflare Workers Static Assets with `cf`, with no `/api/*` backend. [Open the static replay](https://ghost-corridor-demo.clutch-court.workers.dev).
-- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the UI and `/api/*` from one container. With `MODE=live`, it polls SEPTA and Indego every 60 seconds. `fly.toml` is an optional config for your own Fly.io account; it sets up a single machine with an `/api/health` check (`fly deploy --ha=false`).
+- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the UI and `/api/*` from one container. With `MODE=live`, it polls SEPTA and Indego every 60 seconds. `fly.toml` is an optional Fly.io config for a single machine with an `/api/health` check. To use it, create an app in your own account, set `app` in `fly.toml` to its name, and run `fly deploy --ha=false`.
 
 To run live mode locally, start the container and open `http://localhost:8000/?mode=live`:
 
@@ -117,7 +117,7 @@ docker run --rm -p 8000:8000 -e MODE=live ghost-corridor
 
 In GitHub Actions, `deploy-demo` runs manually or on a `v*.*.*` tag, and `deploy-live` is manual only. Set the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for `deploy-demo`, or `FLY_API_TOKEN` for `deploy-live`. Each workflow stops before deploying if its secrets are missing.
 
-After a real deploy, `deploy-demo` runs `backend/scripts/check_demo_deploy.py`. It compares the public `/demo/index.json` and each recording's manifest with the build, retries for about a minute, and fails on a mismatch. Frames, briefs, and static data are not compared.
+After a real deploy, the `deploy-demo` workflow runs `backend/scripts/check_demo_deploy.py`. It compares the public `/demo/index.json` and each recording's manifest with the build, retries for about a minute, and fails on a mismatch. Frames, briefs, and static data are not compared. In a fork, pass your own demo address with `--url`.
 
 ## Public Data Sources (no API keys)
 

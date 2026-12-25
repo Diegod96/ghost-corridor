@@ -69,3 +69,10 @@ def test_stale_manifest_fails(build_dir: Path, capsys: pytest.CaptureFixture[str
 
 def test_retry_passes_once_the_new_deploy_is_served(build_dir: Path) -> None:
     assert run_check(build_dir, MISSING_RECORDING, BUILD) == (True, 2)
+
+
+def test_empty_build_is_rejected(build_dir: Path) -> None:
+    empty = {INDEX: {"recordings": []}}
+    (build_dir / INDEX.lstrip("/")).write_text(json.dumps(empty[INDEX]))
+    with pytest.raises(ValueError, match="no recordings"):
+        run_check(build_dir, empty)
