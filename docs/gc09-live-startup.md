@@ -26,4 +26,4 @@ Local development can run as usual. To exercise the image's loading path outside
 
 ## Hosted verification
 
-Fly cold start, health through the Fly proxy, static refresh against live feeds, and detector warmup remain unverified. The trial's five-minute lifetime still prevents observing a full detector warmup. The local benchmark measures replay's contribution to startup and cannot account for all of the earlier hosted delay.
+The Fly trial has since ended and the hosted app no longer loads. Fly cold start, health through the Fly proxy, static refresh against live feeds, and detector warmup remain unverified there. The trial's five-minute lifetime prevented observing a full detector warmup. The local benchmark measures replay's contribution to startup and cannot account for all of the earlier hosted delay.

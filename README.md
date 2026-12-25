@@ -13,7 +13,7 @@ The **Seeded demo** simulates SEPTA vehicle positions and trip updates from the 
 
 In Replay, open the recording picker in the header and choose **Observed recording** for the [December 11 evening capture](docs/observed-replay.md). Select a numbered pin repeatedly to cycle through nearby reports. The incident list also includes reports without map locations. Open a handoff brief and select a citation to return to its recorded time and evidence.
 
-For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev/?mode=live), which polls SEPTA vehicles, trip updates, and service alerts plus Indego every 60 seconds.
+Live mode is self-hosted; there is no public live site. See [Deployment](#deployment) to run a container that polls SEPTA vehicles, trip updates, and service alerts plus Indego every 60 seconds.
 
 ![GhostCorridor replay walkthrough showing the recording picker, observed recording, numbered map pins, and cited handoff brief](docs/media/demo-walkthrough.gif)
 
@@ -106,7 +106,18 @@ To run one project, use `pnpm --dir web test:e2e --project static-replay` or rep
 ## Deployment
 
 - **Static replay demo ($0/mo):** `make export-demo` builds `web/dist` with `VITE_STATIC_DEMO=true` and writes the replay JSON to `web/dist/demo`. `make deploy-demo` then ships it to Cloudflare Workers Static Assets with `cf`, with no `/api/*` backend. [Open the static replay](https://ghost-corridor-demo.clutch-court.workers.dev).
-- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the SPA and `/api/*` from one container, polling SEPTA and Indego every 60 seconds. `fly.toml` configures it for a single Fly.io machine with an `/api/health` check. Deploy with `fly deploy --ha=false`. [Open Live Mode on Fly.io](https://ghost-corridor.fly.dev/?mode=live).
+- **Self-hosted live polling:** the `Dockerfile` bundles `web/dist` so FastAPI serves the UI and `/api/*` from one container. With `MODE=live`, it polls SEPTA and Indego every 60 seconds. `fly.toml` is an optional Fly.io config for a single machine with an `/api/health` check. To use it, create an app in your own account, set `app` in `fly.toml` to its name, and run `fly deploy --ha=false`.
+
+To run live mode locally, start the container and open `http://localhost:8000/?mode=live`:
+
+```sh
+docker build -t ghost-corridor .
+docker run --rm -p 8000:8000 -e MODE=live ghost-corridor
+```
+
+In GitHub Actions, `deploy-demo` runs manually or on a `v*.*.*` tag, and `deploy-live` is manual only. Set the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for `deploy-demo`, or `FLY_API_TOKEN` for `deploy-live`. Each workflow stops before deploying if its secrets are missing.
+
+After a real deploy, the `deploy-demo` workflow runs `backend/scripts/check_demo_deploy.py`. It compares the public `/demo/index.json` and each recording's manifest with the build, retries for about a minute, and fails on a mismatch. Frames, briefs, and static data are not compared. In a fork, add `--url` with your own demo address to that workflow step.
 
 ## Public Data Sources (no API keys)
 

@@ -72,3 +72,6 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: make deploy-demo
+      - name: Check the public recordings match this build
+        if: ${{ !inputs.dry_run }}
+        run: uv run --directory backend python scripts/check_demo_deploy.py
