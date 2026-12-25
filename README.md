@@ -117,7 +117,7 @@ docker run --rm -p 8000:8000 -e MODE=live ghost-corridor
 
 In GitHub Actions, `deploy-demo` runs manually or on a `v*.*.*` tag, and `deploy-live` is manual only. Set the repository secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for `deploy-demo`, or `FLY_API_TOKEN` for `deploy-live`. Each workflow stops before deploying if its secrets are missing.
 
-After a real deploy, the `deploy-demo` workflow runs `backend/scripts/check_demo_deploy.py`. It compares the public `/demo/index.json` and each recording's manifest with the build, retries for about a minute, and fails on a mismatch. Frames, briefs, and static data are not compared. In a fork, pass your own demo address with `--url`.
+After a real deploy, the `deploy-demo` workflow runs `backend/scripts/check_demo_deploy.py`. It compares the public `/demo/index.json` and each recording's manifest with the build, retries for about a minute, and fails on a mismatch. Frames, briefs, and static data are not compared. In a fork, add `--url` with your own demo address to that workflow step.
 
 ## Public Data Sources (no API keys)
 
