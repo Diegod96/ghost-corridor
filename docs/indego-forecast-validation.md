@@ -6,8 +6,9 @@ All-window evaluation on the October 2026 CityBikes records now beats persistenc
 observations, while the December 11 observed replay narrows the previous linear model's error gap
 substantially on both all-window and detector-filtered subsets. The detector still emits
 low-availability evidence only for declining windows. Routine minute-by-minute performance across
-several days remains unverified, and the tuning constants were chosen against these evaluated
-datasets with no held-out split.
+several days remains unverified. The tuning constants were chosen on these same datasets, so the
+full-month figures below are calibration evidence. The held-out baseline scores the same model on
+the later October dates alone, for comparison with future candidates.
 
 ## Model change
 
@@ -42,6 +43,26 @@ This split and these rules were committed before any candidate was scored.
 
 The current constants were chosen on the whole October file, test dates included. That can only
 flatter the current model in this comparison.
+
+### Baseline on this split
+
+Detector-filtered scores for the current model.
+
+| CityBikes dates | Series | Forecasts / scored | Forecast MAE | Persistence MAE | TP / FP / FN / TN | Precision / recall / FPR |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Tune, through October 21 | Bikes | 754 / 23,364 | 2.0062 | 2.1260 | 53 / 38 / 3,213 / 20,060 | 58.24% / 1.62% / 0.19% |
+| Tune, through October 21 | Docks | 593 / 23,364 | 2.1886 | 2.1990 | 15 / 12 / 1,126 / 22,211 | 55.56% / 1.31% / 0.05% |
+| Test, October 22–31 | Bikes | 272 / 10,990 | 1.9662 | 2.0331 | 15 / 18 / 1,307 / 9,650 | 45.45% / 1.13% / 0.19% |
+| Test, October 22–31 | Docks | 223 / 10,990 | 2.1214 | 2.2377 | 11 / 6 / 623 / 10,350 | 64.71% / 1.74% / 0.06% |
+
+### These test dates are used
+
+One candidate has been scored on October 22–31. It asked for four count changes in one direction
+and at least four bikes or docks left before projecting a trend. Its held-out error was 1.9528
+bikes and 2.0925 docks, within noise of the current model (both 95% intervals include zero). On
+December 11 it matched persistence. It also made a draining station look better below four bikes,
+because the projection jumped back up. It met the error rule above, but is not part of this
+model. The next candidate needs new test dates, ideally several days of minute-level captures.
 
 ## Coverage and accuracy
 
@@ -165,9 +186,9 @@ This table uses the same detector decline gate as the detector-filtered accuracy
 ## Limitations and tuning honesty
 
 - The constants `0.8` (span fraction), `1.0` (move consistency), `0.15` (damping floor), and `10`
-  (reports per damping step) were chosen by inspecting these same evaluated datasets. There is no
-  held-out validation split, so the measurements are calibration evidence rather than unbiased
-  out-of-sample estimates.
+  (reports per damping step) were chosen by inspecting these same evaluated datasets. They saw
+  every October date, so even the test-date baseline above is not an unbiased estimate for this
+  model.
 - On the unfiltered December 11 observed replay the revised model still has slightly higher MAE
   than persistence (0.3441 vs 0.3076 bikes; 0.3424 vs 0.3059 docks). On the identical
   detector-filtered declining windows it also remains above persistence (1.6163 vs 0.7328 bikes;
@@ -196,6 +217,10 @@ curl -fL https://storage.googleapis.com/bike-sharing-history/stations-v3/philade
 shasum -a 256 tmp/forecast-validation/*.parquet
 
 uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --json
+# Tune copy: nothing captured on or after October 22 ET. Then the test dates.
+uv run --directory backend python -c "import duckdb; duckdb.sql(\"COPY (FROM '../tmp/forecast-validation/202610-indego-stats.parquet' WHERE epoch(timestamp) < 1792641600) TO '../tmp/forecast-validation/tune.parquet'\")"
+uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/tune.parquet --json
+uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --min-as-of 1792641600 --json
 uv run --directory backend python scripts/eval_forecast.py --archive ../tmp/forecast-validation/2026-Nov.parquet --json
 uv run --directory backend python scripts/eval_forecast.py --fixture ../fixtures/observed-phl-2026-12-11-pm --json
 uv run --directory backend python scripts/eval_forecast.py --json
