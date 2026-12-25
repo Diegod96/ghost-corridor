@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { components } from "../api/schema";
 import { Icon } from "./Icon";
+import { ServiceAlertItem } from "./ServiceAlertsPanel";
 import { EVIDENCE_KIND_META, formatEtWithZone } from "../lib/time";
 
 type CorridorFrame = components["schemas"]["CorridorFrame"];
@@ -68,8 +69,8 @@ export function CopilotDrawer({
   onJumpToFrame,
 }: CopilotDrawerProps) {
   const options = useMemo(() => corridorOptions(corridors, frame), [corridors, frame]);
-  const corridorName = (id: string) =>
-    options.find((o) => o.id === id)?.label ?? corridors.find((c) => c.corridor_id === id)?.name ?? id;
+  const corridorNames = useMemo(() => Object.fromEntries(corridors.map((c) => [c.corridor_id, c.name])), [corridors]);
+  const corridorName = (id: string) => corridorNames[id] ?? id;
 
   const back = useRef<HTMLButtonElement>(null);
   const requestButton = useRef<HTMLButtonElement>(null);
@@ -205,6 +206,18 @@ export function CopilotDrawer({
                 );
               })}
             </div>
+          ) : null}
+          {brief.service_alerts && brief.service_alerts.length > 0 ? (
+            <section className="copilot-alerts" aria-label="SEPTA-reported alerts">
+              <h4>SEPTA-reported alerts</h4>
+              <p>Copied from SEPTA's alert feed. These are not detector evidence.</p>
+              <ul>
+                {brief.service_alerts.map((alert) => (
+                  <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
+                    referenceTime={brief.as_of} />
+                ))}
+              </ul>
+            </section>
           ) : null}
           <code className="copilot-pinned-frame">{brief.frame_id}</code>
         </article>

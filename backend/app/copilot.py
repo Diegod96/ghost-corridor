@@ -3,6 +3,9 @@
 Every metric in a brief comes from the frame's EvidenceRecords. LLM output is checked by
 `validate_brief_grounding` (unknown evidence ids, causal wording, unverified numerals), and any
 provider error, timeout, cap or missing configuration falls back to `build_template_brief`.
+
+SEPTA-reported service alerts are copied from the frame into their own brief field. The model
+never sees or writes them, so alert text cannot become evidence, a citation or a causal claim.
 """
 
 import asyncio
@@ -26,7 +29,7 @@ from pydantic_ai.settings import ModelSettings
 
 from app.config import DETECTION_CONFIG, Settings
 from app.corridors import CURATED_CORRIDORS, CURATED_CORRIDORS_BY_ID
-from app.schemas import CorridorFrame, EvidenceRecord, ShiftBrief
+from app.schemas import BriefDraft, CorridorFrame, EvidenceRecord, ServiceAlert, ShiftBrief
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +61,13 @@ def allowed_evidence(frame: CorridorFrame, corridor_id: str) -> list[EvidenceRec
     if corridor_id == ALL_CORRIDORS:
         return list(frame.evidence)
     return [e for e in frame.evidence if e.corridor_id == corridor_id]
+
+
+def corridor_alerts(frame: CorridorFrame, corridor_id: str) -> list[ServiceAlert]:
+    """SEPTA-reported alerts active on corridor_id at the frame's as_of, most severe first."""
+    return [
+        a for a in frame.service_alerts if corridor_id == ALL_CORRIDORS or corridor_id in a.corridor_ids
+    ]
 
 
 def _et_hhmm(as_of: int) -> str:
@@ -102,8 +112,8 @@ def verified_numerals(frame: CorridorFrame, corridor_id: str) -> set[str]:
 
 
 def validate_brief_grounding(
-    brief: ShiftBrief, frame: CorridorFrame, corridor_id: str
-) -> ShiftBrief:
+    brief: BriefDraft, frame: CorridorFrame, corridor_id: str
+) -> BriefDraft:
     """Raise ModelRetry unless the brief cites only allowed evidence, avoids causal wording,
     and states only numerals found in that evidence (or the frame's ET time / route ids)."""
     allowed = allowed_evidence(frame, corridor_id)
@@ -194,6 +204,7 @@ def build_template_brief(frame: CorridorFrame, corridor_id: str) -> ShiftBrief:
     allowed = allowed_evidence(frame, corridor_id)
     label, hhmm = _label(corridor_id), _et_hhmm(frame.as_of)
     notes = _gate_notes(frame)
+    alerts = corridor_alerts(frame, corridor_id)
     if allowed:
         n = len(allowed)
         noun = "item" if n == 1 else "items"
@@ -215,7 +226,11 @@ def build_template_brief(frame: CorridorFrame, corridor_id: str) -> ShiftBrief:
             ]
             + notes
         )
-        actions = ["Keep monitoring; the current feeds indicate no intervention."]
+        actions = [
+            f"Review the SEPTA-reported service alerts for {label}; detectors show no active evidence."
+            if alerts
+            else "Keep monitoring; the current feeds indicate no intervention."
+        ]
     return ShiftBrief(
         frame_id=frame.frame_id,
         corridor_id=corridor_id,
@@ -227,6 +242,7 @@ def build_template_brief(frame: CorridorFrame, corridor_id: str) -> ShiftBrief:
         evidence_ids=[e.evidence_id for e in allowed],
         provider=None,
         model=None,
+        service_alerts=alerts,
     )
 
 
@@ -329,17 +345,17 @@ class _BriefDeps:
     model_name: str
 
 
-def _build_agent(model: Model) -> Agent[_BriefDeps, ShiftBrief]:
+def _build_agent(model: Model) -> Agent[_BriefDeps, BriefDraft]:
     agent = Agent(
         model,
         deps_type=_BriefDeps,
-        output_type=ShiftBrief,
+        output_type=BriefDraft,
         retries={"output": 1},
         system_prompt=SYSTEM_PROMPT,
     )
 
     @agent.output_validator
-    def _grounded(ctx: RunContext[_BriefDeps], brief: ShiftBrief) -> ShiftBrief:
+    def _grounded(ctx: RunContext[_BriefDeps], brief: BriefDraft) -> BriefDraft:
         d = ctx.deps
         validate_brief_grounding(brief, d.frame, d.corridor_id)
         return brief.model_copy(
@@ -492,4 +508,6 @@ class CopilotService:
             # RuntimeError also covers ALLOW_MODEL_REQUESTS=False blocking a real provider.
             logger.warning("LLM brief failed (%s); using template", type(exc).__name__)
             return None
-        return result.output
+        return ShiftBrief(
+            **result.output.model_dump(), service_alerts=corridor_alerts(frame, corridor_id)
+        )

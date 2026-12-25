@@ -8,7 +8,7 @@ import contextlib
 import logging
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 
 import duckdb
 import httpx
@@ -16,7 +16,7 @@ import httpx
 from app.config import DETECTION_CONFIG, DetectionConfig, Settings
 from app.db import DatabaseWorker
 from app.detector import compute_frame
-from app.schemas import CorridorFrame, FeedName, LiveHealth
+from app.schemas import CorridorFrame, FeedName, LiveHealth, PollRecord
 from app.tick import FeedFetcher, run_tick
 
 logger = logging.getLogger(__name__)
@@ -121,6 +121,12 @@ class LivePoller:
         self._last_success_at: int | None = None
         self._consecutive_failures = 0
 
+    def _enrich_frame(
+        self, con: duckdb.DuckDBPyConnection, frame: CorridorFrame, polls: Sequence[PollRecord]
+    ) -> CorridorFrame:
+        """Hook for non-detector context, run on the DB thread before the frame is published."""
+        return frame
+
     async def poll_once(self) -> CorridorFrame | None:
         """Run one tick and publish its frame; returns None if a tick is already running."""
         if self._lock.locked():
@@ -142,6 +148,7 @@ class LivePoller:
                     frame = compute_frame(
                         con, tick.tick_closed_at, recording_id="live", config=config
                     )
+                    frame = self._enrich_frame(con, frame, tick.polls)
                     prune_live_history(con, cutoff_epoch=tick.tick_closed_at - retention)
                     return frame, query_duckdb_memory_mb(con)
 

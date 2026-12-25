@@ -392,6 +392,10 @@ h2 { font-size: 20px; line-height: 1.25; letter-spacing: -.025em; }
 .copilot-brief h4 { margin: 20px 0 8px; }
 .copilot-actions { padding-left: 18px; }
 .copilot-actions li + li { margin-top: 6px; }
+.copilot-alerts { margin-top: 20px; padding-top: 4px; border-top: 1px solid var(--border); }
+.copilot-alerts p { font-size: 13px; }
+.copilot-alerts > p { margin-bottom: 8px; color: var(--dim); }
+.copilot-alerts ul { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
 .copilot-error, .copilot-loading { margin: 0 var(--panel-padding) 14px; overflow-wrap: anywhere; }
 .copilot-error { color: var(--danger); }
 .copilot-stale { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; padding: 12px; color: var(--warning); background: var(--warning-soft); border-radius: 8px; font-size: 14px; }

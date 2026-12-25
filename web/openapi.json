@@ -854,6 +854,14 @@
             ],
             "title": "Provider"
           },
+          "service_alerts": {
+            "description": "SEPTA-reported alerts active on this corridor at as_of, copied verbatim from the feed. They are not detector evidence. Omitted when there are none.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceAlert"
+            },
+            "title": "Service Alerts",
+            "type": "array"
+          },
           "source": {
             "enum": [
               "template",

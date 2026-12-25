@@ -214,7 +214,8 @@ class CorridorFrame(BaseModel):
     service_alerts: list[ServiceAlert] = Field(default_factory=list)
 
 
-class ShiftBrief(BaseModel):
+# The part of a brief a model may write. A docstring here would leak into the model's tool schema.
+class BriefDraft(BaseModel):
     frame_id: str
     corridor_id: str
     as_of: int
@@ -225,6 +226,17 @@ class ShiftBrief(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+
+
+class ShiftBrief(BriefDraft):
+    service_alerts: list[ServiceAlert] = Field(
+        default_factory=list,
+        exclude_if=lambda alerts: not alerts,
+        description=(
+            "SEPTA-reported alerts active on this corridor at as_of, copied verbatim from the "
+            "feed. They are not detector evidence. Omitted when there are none."
+        ),
+    )
 
 
 class BriefRequest(BaseModel):

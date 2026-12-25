@@ -5,18 +5,20 @@ missing table, failed poll or absent fixture simply yields an empty payload.
 """
 
 import logging
-import time
-from collections.abc import Callable, Mapping
+from collections.abc import Sequence
 from typing import Any
 
 import duckdb
-import httpx
 
-from app.config import DETECTION_CONFIG, DetectionConfig, Settings
-from app.db import DatabaseWorker
-from app.poller import FrameRingBuffer, LivePoller
-from app.schemas import CorridorFrame, FeedName, ServiceAlert, ServiceAlertsPayload
-from app.tick import FeedFetcher
+from app.config import DETECTION_CONFIG
+from app.poller import LivePoller
+from app.schemas import (
+    CorridorFrame,
+    FeedHealthStatus,
+    PollRecord,
+    ServiceAlert,
+    ServiceAlertsPayload,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -139,45 +141,48 @@ def alerts_for_frame(con: duckdb.DuckDBPyConnection, as_of: int) -> list[Service
 
 
 class ServiceAlertsPoller(LivePoller):
-    """LivePoller that refreshes the in-memory alert snapshot after each published tick."""
+    """LivePoller that attaches active alerts to each frame and tracks the alert feed's health.
 
-    def __init__(
-        self,
-        db: DatabaseWorker,
-        settings: Settings,
-        ring_buffer: FrameRingBuffer | None = None,
-        *,
-        client: httpx.AsyncClient | None = None,
-        fetchers: Mapping[FeedName, FeedFetcher] | None = None,
-        clock: Callable[[], float] = time.time,
-        config: DetectionConfig = DETECTION_CONFIG,
-        on_schedule_mismatch: Callable[[], None] | None = None,
-        on_alerts: Callable[[ServiceAlertsPayload], None] | None = None,
-    ) -> None:
-        super().__init__(
-            db,
-            settings,
-            ring_buffer,
-            client=client,
-            fetchers=fetchers,
-            clock=clock,
-            config=config,
-            on_schedule_mismatch=on_schedule_mismatch,
-        )
-        self._on_alerts = on_alerts
+    Both attributes are replaced whole on the DB thread and only read by HTTP handlers.
+    """
 
-    async def poll_once(self) -> CorridorFrame | None:
-        frame = await super().poll_once()
-        if frame is not None:
-            try:
-                payload = await self.db.run(
-                    lambda con: self._refresh_alerts(con, frame.as_of)
+    alerts = ServiceAlertsPayload()
+    _feed = FeedHealthStatus()
+
+    def _enrich_frame(
+        self, con: duckdb.DuckDBPyConnection, frame: CorridorFrame, polls: Sequence[PollRecord]
+    ) -> CorridorFrame:
+        try:
+            poll = next((p for p in polls if p.feed == "service_alerts"), None)
+            if poll is not None:
+                self._feed = FeedHealthStatus(
+                    ok=poll.ok,
+                    last_completed_at=poll.completed_at,
+                    # A failed poll has no header, so keep the age of the last good one.
+                    last_header_ts=poll.header_ts if poll.ok else self._feed.last_header_ts,
+                    error_code=poll.error_code,
                 )
-                if self._on_alerts is not None:
-                    self._on_alerts(payload)
-            except Exception:
-                logger.exception("service alerts snapshot refresh failed")
-        return frame
+            self.alerts = self._refresh_alerts(con, frame.as_of)
+            return frame.model_copy(update={"service_alerts": self.alerts.alerts})
+        except Exception:
+            logger.exception("service alerts snapshot refresh failed")
+            return frame
+
+    def alerts_health(self) -> FeedHealthStatus:
+        """Alert feed status with its age at request time. Informational: it gates nothing."""
+        feed = self._feed
+        if feed.last_completed_at is None:
+            return feed
+        header_ts = feed.last_header_ts
+        age = max(0, int(self.clock()) - header_ts) if header_ts is not None else None
+        healthy = feed.ok and age is not None and age <= self.config.septa_freshness_s
+        return feed.model_copy(
+            update={
+                "status": "healthy" if healthy else "degraded",
+                "age_s": age,
+                "error_code": feed.error_code or (None if healthy else "stale"),
+            }
+        )
 
     def _refresh_alerts(
         self, con: duckdb.DuckDBPyConnection, as_of: int

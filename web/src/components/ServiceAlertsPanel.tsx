@@ -60,6 +60,60 @@ function alertUntil(endsAt: number, referenceTime: number | null): string {
     : `Until ${endDate}, ${formatEtWithZone(endsAt)}`;
 }
 
+/** One SEPTA alert, verbatim. Shared by the alerts panel and the handoff brief. */
+export function ServiceAlertItem({ alert, corridorNames, referenceTime }: {
+  alert: ServiceAlert;
+  corridorNames: Record<string, string>;
+  referenceTime: number | null;
+}) {
+  const severity = alert.severity ?? "warning";
+  const url = safeAlertUrl(alert.url);
+  const corridorIds = alert.corridor_ids ?? [];
+  const routeIds = alert.route_ids ?? [];
+  return (
+    <li
+      className="service-alert"
+      data-severity={severity}
+      data-alert-id={alert.alert_id}
+    >
+      <div className="service-alert-title">
+        <strong>{alert.header}</strong>
+        <span className="service-alert-severity">
+          {SEVERITY_LABELS[severity] ?? severity}
+        </span>
+      </div>
+      {alert.description && (
+        <p className="service-alert-description">{alert.description}</p>
+      )}
+      <div className="service-alert-meta">
+        <span>{effectLabel(alert.effect)}</span>
+        {corridorIds.map((corridorId) => (
+          <span key={corridorId} className="service-alert-corridor">
+            <i style={{ background: corridorColor(corridorId) }} />
+            {corridorNames[corridorId] ?? corridorId}
+          </span>
+        ))}
+        {routeIds.length > 0 && (
+          <span>Route{routeIds.length > 1 ? "s" : ""} {routeIds.join(", ")}</span>
+        )}
+        {alert.ends_at != null && (
+          <span>{alertUntil(alert.ends_at, referenceTime)}</span>
+        )}
+        {url && (
+          <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={`${alert.header} SEPTA details (opens in new tab)`}
+          >
+            SEPTA details
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}
+
 export function ServiceAlertsPanel({
   alerts,
   activeCorridor,
@@ -123,55 +177,10 @@ export function ServiceAlertsPanel({
       </header>
       <div id={listId} className="service-alerts-body" hidden={!expanded}>
         <ul className="service-alert-list" tabIndex={0} aria-label="Active service alerts">
-          {sortedVisible.map((alert) => {
-            const severity = alert.severity ?? "warning";
-            const url = safeAlertUrl(alert.url);
-            const corridorIds = alert.corridor_ids ?? [];
-            const routeIds = alert.route_ids ?? [];
-            return (
-              <li
-                key={alert.alert_id}
-                className="service-alert"
-                data-severity={severity}
-                data-alert-id={alert.alert_id}
-              >
-                <div className="service-alert-title">
-                  <strong>{alert.header}</strong>
-                  <span className="service-alert-severity">
-                    {SEVERITY_LABELS[severity] ?? severity}
-                  </span>
-                </div>
-                {alert.description && (
-                  <p className="service-alert-description">{alert.description}</p>
-                )}
-                <div className="service-alert-meta">
-                  <span>{effectLabel(alert.effect)}</span>
-                  {corridorIds.map((corridorId) => (
-                    <span key={corridorId} className="service-alert-corridor">
-                      <i style={{ background: corridorColor(corridorId) }} />
-                      {corridorNames[corridorId] ?? corridorId}
-                    </span>
-                  ))}
-                  {routeIds.length > 0 && (
-                    <span>Route{routeIds.length > 1 ? "s" : ""} {routeIds.join(", ")}</span>
-                  )}
-                  {alert.ends_at != null && (
-                    <span>{alertUntil(alert.ends_at, referenceTime)}</span>
-                  )}
-                  {url && (
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label={`${alert.header} SEPTA details (opens in new tab)`}
-                    >
-                      SEPTA details
-                    </a>
-                  )}
-                </div>
-              </li>
-            );
-          })}
+          {sortedVisible.map((alert) => (
+            <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
+              referenceTime={referenceTime} />
+          ))}
         </ul>
       </div>
     </section>

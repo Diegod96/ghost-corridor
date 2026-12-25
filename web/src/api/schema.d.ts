@@ -460,6 +460,11 @@ export interface components {
             /** Provider */
             provider?: string | null;
             /**
+             * Service Alerts
+             * @description SEPTA-reported alerts active on this corridor at as_of, copied verbatim from the feed. They are not detector evidence. Omitted when there are none.
+             */
+            service_alerts?: components["schemas"]["ServiceAlert"][];
+            /**
              * Source
              * @enum {string}
              */
