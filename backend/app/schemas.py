@@ -54,7 +54,13 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     mode: str
     duckdb_version: str
-    feeds: dict[str, FeedHealthStatus] = Field(default_factory=dict)
+    feeds: dict[str, FeedHealthStatus] = Field(
+        default_factory=dict,
+        description=(
+            "Core feeds as of the latest frame, plus service_alerts, which is informational and "
+            "aged at request time from its last good header."
+        ),
+    )
     static_match_rate: RoundedFloat | None = None
     schedule_mismatch: bool = False
     duckdb_memory_mb: RoundedFloat | None = None
@@ -214,7 +220,8 @@ class CorridorFrame(BaseModel):
     service_alerts: list[ServiceAlert] = Field(default_factory=list)
 
 
-class ShiftBrief(BaseModel):
+# The part of a brief a model may write. A docstring here would leak into the model's tool schema.
+class BriefDraft(BaseModel):
     frame_id: str
     corridor_id: str
     as_of: int
@@ -225,6 +232,17 @@ class ShiftBrief(BaseModel):
     evidence_ids: list[str] = Field(default_factory=list)
     provider: str | None = None
     model: str | None = None
+
+
+class ShiftBrief(BriefDraft):
+    service_alerts: list[ServiceAlert] = Field(
+        default_factory=list,
+        exclude_if=lambda alerts: not alerts,
+        description=(
+            "SEPTA-reported alerts active on this corridor at as_of, copied verbatim from the "
+            "feed. They are not detector evidence. Omitted when there are none."
+        ),
+    )
 
 
 class BriefRequest(BaseModel):

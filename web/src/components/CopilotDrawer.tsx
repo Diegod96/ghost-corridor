@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { components } from "../api/schema";
 import { Icon } from "./Icon";
+import { ServiceAlertItem } from "./ServiceAlertsPanel";
 import { EVIDENCE_KIND_META, formatEtWithZone } from "../lib/time";
 
 type CorridorFrame = components["schemas"]["CorridorFrame"];
@@ -18,6 +19,8 @@ export interface CopilotDrawerProps {
   activeCorridor: string | null;
   selectedEvidenceId: string | null;
   brief: ShiftBrief | null;
+  /** The SEPTA alert feed was down, or its status unknown, when this brief was requested. */
+  alertsUnconfirmed: boolean;
   briefLoading: boolean;
   briefError: string | null;
   briefCorridorId: string;
@@ -59,6 +62,7 @@ export function CopilotDrawer({
   activeCorridor,
   selectedEvidenceId,
   brief,
+  alertsUnconfirmed,
   briefLoading,
   briefError,
   briefCorridorId,
@@ -68,8 +72,8 @@ export function CopilotDrawer({
   onJumpToFrame,
 }: CopilotDrawerProps) {
   const options = useMemo(() => corridorOptions(corridors, frame), [corridors, frame]);
-  const corridorName = (id: string) =>
-    options.find((o) => o.id === id)?.label ?? corridors.find((c) => c.corridor_id === id)?.name ?? id;
+  const corridorNames = useMemo(() => Object.fromEntries(corridors.map((c) => [c.corridor_id, c.name])), [corridors]);
+  const corridorName = (id: string) => corridorNames[id] ?? id;
 
   const back = useRef<HTMLButtonElement>(null);
   const requestButton = useRef<HTMLButtonElement>(null);
@@ -205,6 +209,27 @@ export function CopilotDrawer({
                 );
               })}
             </div>
+          ) : null}
+          {alertsUnconfirmed || brief.service_alerts?.length ? (
+            <section className="copilot-alerts" aria-label="SEPTA-reported alerts">
+              <h4>SEPTA-reported alerts</h4>
+              {alertsUnconfirmed && (
+                <p role="status">
+                  Could not confirm SEPTA's alert feed was current, so alerts may be missing or out of date.
+                </p>
+              )}
+              {brief.service_alerts?.length ? (
+                <>
+                  <p>Copied from SEPTA's alert feed. These are not detector evidence.</p>
+                  <ul>
+                    {brief.service_alerts.map((alert) => (
+                      <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
+                        referenceTime={brief.as_of} />
+                    ))}
+                  </ul>
+                </>
+              ) : null}
+            </section>
           ) : null}
           <code className="copilot-pinned-frame">{brief.frame_id}</code>
         </article>

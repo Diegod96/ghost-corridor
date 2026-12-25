@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import type { CorridorFrame, HealthResponse, StaticPayload } from "../src/api/client";
+import type { CorridorFrame, HealthResponse, ShiftBrief, StaticPayload } from "../src/api/client";
 import { expectFrameAt, freezeClock, marketGhost, readDemo, recording, test } from "./fixtures";
 
 test("live UI warms up, keeps the last frame on an error, and recovers on the next polls", async ({ page, baseURL }) => {
@@ -236,4 +236,82 @@ test("live service alerts filter by corridor and stay compact on mobile across t
     expect(lastAlertBox.y + lastAlertBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height + 1);
   }
   await expectBriefButtonUncovered();
+});
+
+test("a live brief lists SEPTA-reported alerts apart from its cited evidence", async ({ page, baseURL }) => {
+  const { asOf, corridor, selected } = marketGhost;
+  const staticPayload = await readDemo<StaticPayload>(`${recording}/static.json`);
+  const recordedFrame = await readDemo<CorridorFrame>(`${recording}/frames/${asOf}.json`);
+  const recordedBrief = await readDemo<ShiftBrief>(`${recording}/briefs/${asOf}/${corridor}.json`);
+  const ready = { ...recordedFrame, recording_id: "live", frame_id: `live:${asOf}` } satisfies CorridorFrame;
+  const brief = {
+    ...recordedBrief,
+    frame_id: ready.frame_id,
+    service_alerts: [{
+      alert_id: "D20897",
+      corridor_ids: [corridor],
+      route_ids: ["42"],
+      effect: "DETOUR",
+      cause: "CONSTRUCTION",
+      severity: "warning",
+      header: "Construction",
+      description: "Discontinue transit stop at 34th & Walnut. Accommodate passengers at 34th & Spruce.",
+      url: "https://example.test/alerts",
+      starts_at: asOf - 60,
+      ends_at: asOf + 3600,
+    }],
+  } satisfies ShiftBrief;
+  const api = (path: string) => new URL(`/api/${path}`, baseURL).href;
+  await page.route(api("static"), (route) => route.fulfill({ json: staticPayload }));
+  let alertFeed: "healthy" | "degraded" = "healthy";
+  await page.route(api("health"), (route) => route.fulfill({
+    json: {
+      status: "ok",
+      mode: "live",
+      duckdb_version: "test-fixture",
+      core_ready: true,
+      linkage_ready: true,
+      feeds: { ...ready.feed_health, service_alerts: { status: alertFeed, ok: alertFeed === "healthy" } },
+      ring_buffer_size: 1,
+      schedule_mismatch: false,
+    } satisfies HealthResponse,
+  }));
+  await page.route(api("service-alerts"), (route) => route.fulfill({ status: 503 }));
+  await page.route(api("state"), (route) => route.fulfill({ json: ready }));
+  await page.route(api("brief"), (route) => route.fulfill({ json: brief }));
+  await freezeClock(page);
+
+  for (const [colorScheme, width, height] of [["light", 1440, 900], ["dark", 1440, 900], ["light", 390, 844], ["dark", 390, 844]] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.setViewportSize({ width, height });
+    await page.goto(`/?mode=live&corridor=${corridor}`);
+    await page.getByRole("button", { name: "Generate Brief" }).click();
+    const alerts = page.getByRole("region", { name: "SEPTA-reported alerts" });
+    await expect(alerts).toContainText("These are not detector evidence.");
+    await expect(alerts).toContainText("Discontinue transit stop at 34th & Walnut.");
+    await expect(alerts).toContainText("Until 09:42 ET");
+    const citations = page.getByRole("group", { name: "Cited evidence" });
+    await expect(citations.getByRole("button", { name: selected })).toBeVisible();
+    await expect(citations).not.toContainText("D20897");
+    await alerts.scrollIntoViewIfNeeded();
+    await expect(alerts.getByText("Construction", { exact: true })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+
+  // The API omits the field when there are no alerts.
+  delete (brief as ShiftBrief).service_alerts;
+  await page.getByRole("button", { name: "Incidents", exact: true }).click();
+  await page.getByRole("button", { name: "Generate Brief" }).click();
+  await expect(page.getByRole("group", { name: "Cited evidence" })).toBeVisible();
+  const alerts = page.getByRole("region", { name: "SEPTA-reported alerts" });
+  await expect(alerts).toHaveCount(0);
+
+  // An outage must not read as "no alerts".
+  alertFeed = "degraded";
+  await page.clock.fastForward(15_000);
+  await expect(async () => {
+    await page.getByRole("button", { name: "Generate Brief" }).click();
+    await expect(alerts).toContainText("alerts may be missing or out of date", { timeout: 500 });
+  }).toPass();
+  await expect(alerts.getByRole("listitem")).toHaveCount(0);
 });

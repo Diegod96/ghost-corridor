@@ -25,7 +25,7 @@ import sys
 import tempfile
 import time
 import zipfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -50,7 +50,7 @@ from app.feeds import (
 )
 from app.gtfs_etl import extract_google_bus_zip, haversine_m, load_static_gtfs
 from app.schemas import FeedName, ManifestTick, PollRecord, RecordingManifest
-from app.tick import FEED_ORDER, run_tick
+from app.tick import FEED_ORDER, SERVICE_ALERTS_FEED, run_tick
 
 TZ = ZoneInfo(DETECTION_CONFIG.timezone)
 SEED_RECORDING_ID = "rush-hour-phl"
@@ -577,7 +577,30 @@ def _live_quality(polls: Sequence[PollRecord]) -> str:
             f"{feed} decoded {passed}/{len(samples)} polls, {observed} fresh and nonempty, "
             f"{len(source_times)} distinct source timestamps, header age {min(ages)}–{max(ages)}s"
         )
+    if alerts := _alert_quality(polls):
+        checks.append(alerts)
     return ". ".join(checks)
+
+
+def _alert_quality(polls: Sequence[PollRecord]) -> str | None:
+    """Describe the optional alert feed. Empty, stale or failed polls never reject a capture."""
+    samples = [p for p in polls if p.feed == SERVICE_ALERTS_FEED]
+    if not samples:
+        return None
+    decoded = [p for p in samples if p.ok]
+    ages = [p.completed_at - p.header_ts for p in decoded if p.header_ts is not None]
+    fresh = sum(-5 <= age <= DETECTION_CONFIG.septa_freshness_s for age in ages)
+    counts = [p.entity_count for p in decoded]
+    errors = Counter(p.error_code or "unknown" for p in samples if not p.ok)
+    parts = [f"{SERVICE_ALERTS_FEED} (optional) decoded {len(decoded)}/{len(samples)} polls"]
+    if decoded:
+        parts.append(f"{fresh} fresh")
+        parts.append(f"{min(counts)}–{max(counts)} curated-corridor alerts per poll")
+    if ages:
+        parts.append(f"header age {min(ages)}–{max(ages)}s")
+    if errors:
+        parts.append("failed: " + ", ".join(f"{n} {code}" for code, n in sorted(errors.items())))
+    return ", ".join(parts)
 
 
 def _local_time(ts: int) -> str:

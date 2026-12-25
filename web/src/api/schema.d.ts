@@ -277,7 +277,10 @@ export interface components {
             duckdb_memory_mb?: number | null;
             /** Duckdb Version */
             duckdb_version: string;
-            /** Feeds */
+            /**
+             * Feeds
+             * @description Core feeds as of the latest frame, plus service_alerts, which is informational and aged at request time from its last good header.
+             */
             feeds?: {
                 [key: string]: components["schemas"]["FeedHealthStatus"];
             };
@@ -459,6 +462,11 @@ export interface components {
             model?: string | null;
             /** Provider */
             provider?: string | null;
+            /**
+             * Service Alerts
+             * @description SEPTA-reported alerts active on this corridor at as_of, copied verbatim from the feed. They are not detector evidence. Omitted when there are none.
+             */
+            service_alerts?: components["schemas"]["ServiceAlert"][];
             /**
              * Source
              * @enum {string}

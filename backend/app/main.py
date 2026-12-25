@@ -30,6 +30,7 @@ from app.replay_export import load_replay_recordings, resolve_default_recording_
 from app.schemas import (
     BriefRequest,
     CorridorFrame,
+    FeedHealthStatus,
     FeedName,
     HealthResponse,
     ManifestTick,
@@ -40,7 +41,6 @@ from app.schemas import (
     ShiftBrief,
     StaticPayload,
 )
-from app.service_alerts import ServiceAlertsPoller
 from app.static_refresh import StaticSnapshot, default_static_initializer, run_static_refresh
 from app.tick import FeedFetcher
 
@@ -65,7 +65,6 @@ class AppRuntime:
     live_static: StaticSnapshot | None = None
     live_duckdb_memory_mb: float | None = None
     poller: LivePoller | None = None
-    service_alerts: ServiceAlertsPayload = field(default_factory=ServiceAlertsPayload)
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
 
     @property
@@ -186,7 +185,7 @@ def create_app(
                 )
                 client = runtime.http_client = httpx.AsyncClient(follow_redirects=True)
                 mismatch = asyncio.Event()
-                runtime.poller = ServiceAlertsPoller(
+                runtime.poller = LivePoller(
                     db,
                     cfg,
                     runtime.ring_buffer,
@@ -194,7 +193,6 @@ def create_app(
                     fetchers=fetchers,
                     clock=clock,
                     on_schedule_mismatch=mismatch.set if static_initializer is None else None,
-                    on_alerts=lambda payload: setattr(runtime, "service_alerts", payload),
                 )
                 if static_initializer is not None:
                     await static_initializer(db)
@@ -245,11 +243,13 @@ def create_app(
         frame = _health_frame()
         gate = frame.gate_status if frame else {}
         rate = gate.get("static_match_rate")
+        # Informational only: replay has no alert poll to report, so it stays "unknown".
+        alerts_feed = runtime.poller.alerts_health() if runtime.poller else FeedHealthStatus()
         return HealthResponse(
             status="ok",
             mode=cfg.mode,
             duckdb_version=duckdb.__version__,
-            feeds=dict(frame.feed_health) if frame else {},
+            feeds={**(frame.feed_health if frame else {}), "service_alerts": alerts_feed},
             static_match_rate=float(rate) if rate else None,
             schedule_mismatch=gate.get("static_match") == "schedule_mismatch",
             duckdb_memory_mb=runtime.duckdb_memory_mb,
@@ -278,7 +278,7 @@ def create_app(
     async def service_alerts(response: Response) -> ServiceAlertsPayload:
         response.headers["Cache-Control"] = "no-store"
         if cfg.mode == "live":
-            return runtime.service_alerts
+            return runtime.poller.alerts if runtime.poller else ServiceAlertsPayload()
         frame = runtime.replay_last_frames.get(runtime.default_recording_id)
         if frame is None:
             return ServiceAlertsPayload()

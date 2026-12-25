@@ -129,6 +129,7 @@ export function App() {
   const [briefOpen, setBriefOpen] = useState(false);
   const [briefFrame, setBriefFrame] = useState<CorridorFrame | null>(null);
   const [brief, setBrief] = useState<ShiftBrief | null>(null);
+  const [briefAlertsUnconfirmed, setBriefAlertsUnconfirmed] = useState(false);
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
   const [briefCorridorChoice, setBriefCorridorChoice] = useState<string | null>(null);
@@ -555,6 +556,8 @@ export function App() {
         manifest?.ticks.find((t) => t.tick_closed_at === frame.as_of))
       : undefined;
 
+    const alertsUnconfirmed = !isReplay && (liveHealthUnavailable || health?.feeds?.service_alerts?.status !== "healthy");
+
     fetchBrief({
       mode: effectiveMode,
       frameId: frame.frame_id,
@@ -568,6 +571,7 @@ export function App() {
         if (ctrl.signal.aborted) return;
         setBrief(result);
         setBriefFrame(frame);
+        setBriefAlertsUnconfirmed(alertsUnconfirmed);
       })
       .catch((err: unknown) => {
         if (isAbortError(err) || ctrl.signal.aborted) return;
@@ -758,6 +762,7 @@ export function App() {
             activeCorridor={activeCorridor}
             selectedEvidenceId={selectedId}
             brief={brief}
+            alertsUnconfirmed={briefAlertsUnconfirmed}
             briefLoading={briefLoading}
             briefError={briefError}
             briefCorridorId={briefCorridorId}
