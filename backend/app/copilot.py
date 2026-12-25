@@ -66,7 +66,9 @@ def allowed_evidence(frame: CorridorFrame, corridor_id: str) -> list[EvidenceRec
 def corridor_alerts(frame: CorridorFrame, corridor_id: str) -> list[ServiceAlert]:
     """SEPTA-reported alerts active on corridor_id at as_of, in the frame's order."""
     return [
-        a for a in frame.service_alerts if corridor_id == ALL_CORRIDORS or corridor_id in a.corridor_ids
+        a
+        for a in frame.service_alerts
+        if corridor_id == ALL_CORRIDORS or corridor_id in a.corridor_ids
     ]
 
 
@@ -227,7 +229,8 @@ def build_template_brief(frame: CorridorFrame, corridor_id: str) -> ShiftBrief:
             + notes
         )
         actions = [
-            f"Review the SEPTA-reported service alerts for {label}; detectors show no active evidence."
+            f"Review the SEPTA-reported service alerts for {label}; "
+            "detectors show no active evidence."
             if alerts
             else "Keep monitoring; the current feeds indicate no intervention."
         ]

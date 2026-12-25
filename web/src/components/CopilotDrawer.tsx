@@ -19,8 +19,8 @@ export interface CopilotDrawerProps {
   activeCorridor: string | null;
   selectedEvidenceId: string | null;
   brief: ShiftBrief | null;
-  /** The SEPTA alert feed was down when this brief was requested. */
-  alertsFeedDown: boolean;
+  /** The SEPTA alert feed was down, or its status unknown, when this brief was requested. */
+  alertsUnconfirmed: boolean;
   briefLoading: boolean;
   briefError: string | null;
   briefCorridorId: string;
@@ -62,7 +62,7 @@ export function CopilotDrawer({
   activeCorridor,
   selectedEvidenceId,
   brief,
-  alertsFeedDown,
+  alertsUnconfirmed,
   briefLoading,
   briefError,
   briefCorridorId,
@@ -210,10 +210,14 @@ export function CopilotDrawer({
               })}
             </div>
           ) : null}
-          {alertsFeedDown || brief.service_alerts?.length ? (
+          {alertsUnconfirmed || brief.service_alerts?.length ? (
             <section className="copilot-alerts" aria-label="SEPTA-reported alerts">
               <h4>SEPTA-reported alerts</h4>
-              {alertsFeedDown && <p>SEPTA's alert feed was not updating, so alerts may be missing or out of date.</p>}
+              {alertsUnconfirmed && (
+                <p role="status">
+                  Could not confirm SEPTA's alert feed was current, so alerts may be missing or out of date.
+                </p>
+              )}
               {brief.service_alerts?.length ? (
                 <>
                   <p>Copied from SEPTA's alert feed. These are not detector evidence.</p>

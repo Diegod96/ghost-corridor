@@ -146,6 +146,8 @@ class LivePoller:
                     fetchers=self.fetchers,
                     clock=self.clock,
                 )
+                # Feed health describes the poll, so it holds even if detection then fails.
+                self._alert_feed = next_alert_feed(self._alert_feed, tick.polls)
 
                 def _detect(
                     con: duckdb.DuckDBPyConnection,
@@ -161,7 +163,6 @@ class LivePoller:
                 frame, alerts, mem_mb = await self.db.run(_detect)
                 frame = frame.model_copy(update={"service_alerts": alerts.alerts})
                 self.alerts = alerts
-                self._alert_feed = next_alert_feed(self._alert_feed, tick.polls)
                 self.ring_buffer.push(frame)
             except Exception:
                 self._consecutive_failures += 1
