@@ -640,7 +640,6 @@ def test_seeded_replay_export_and_api_attach_fixture_service_alerts(
     shutil.copytree(RUSH_FIXTURE, fixture_dir)
     manifest = RecordingManifest.model_validate_json((fixture_dir / "manifest.json").read_text())
     last_as_of = manifest.ticks[-1].tick_closed_at
-    earlier_as_of = manifest.ticks[-2].tick_closed_at
 
     con = open_connection(threads=1)
     try:
@@ -664,9 +663,25 @@ def test_seeded_replay_export_and_api_attach_fixture_service_alerts(
     finally:
         con.close()
 
-    recordings = replay_export.load_replay_recordings(fixtures_root)
-    assert len(recordings) == 1
-    frames = recordings[0].frames
+    # The server has no startup bundle here, so it replays the edited fixture itself.
+    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", tmp_path / "missing-startup.json")
+    settings = Settings(
+        mode="replay",
+        fixtures_dir=fixtures_root,
+        default_recording_id=RUSH_FIXTURE.name,
+    )
+    with TestClient(create_app(settings)) as client:
+        assert len(client.get("/api/recordings").json()["recordings"]) == 1
+        responses = [
+            client.get(
+                f"/api/replay/{RUSH_FIXTURE.name}/state", params={"asOf": tick.tick_closed_at}
+            )
+            for tick in manifest.ticks
+        ]
+        assert all(response.status_code == 200 for response in responses)
+        payload = client.get("/api/service-alerts")
+
+    frames = [CorridorFrame.model_validate(response.json()) for response in responses]
     assert all(frame.service_alerts == [] for frame in frames[:-1])
     alert = frames[-1].service_alerts[0]
     assert (
@@ -695,6 +710,12 @@ def test_seeded_replay_export_and_api_attach_fixture_service_alerts(
         last_as_of + 3600,
     )
 
+    assert payload.status_code == 200
+    assert payload.headers["cache-control"] == "no-store"
+    assert ServiceAlertsPayload.model_validate(payload.json()) == ServiceAlertsPayload(
+        as_of=last_as_of, alerts=[alert]
+    )
+
     out = tmp_path / "demo"
     replay_export.export_replay_bundle(
         fixtures_root, out, default_recording_id=RUSH_FIXTURE.name
@@ -706,57 +727,31 @@ def test_seeded_replay_export_and_api_attach_fixture_service_alerts(
         alert.model_dump(mode="json")
     ]
 
-    monkeypatch.setattr(replay_export, "STARTUP_BUNDLE_PATH", tmp_path / "missing-startup.json")
-    settings = Settings(
-        mode="replay",
-        fixtures_dir=fixtures_root,
-        default_recording_id=RUSH_FIXTURE.name,
-    )
-    with TestClient(create_app(settings)) as client:
-        latest = client.get(
-            f"/api/replay/{RUSH_FIXTURE.name}/state", params={"asOf": last_as_of}
-        )
-        assert latest.status_code == 200
-        assert CorridorFrame.model_validate(latest.json()).service_alerts == [alert]
-        earlier = client.get(
-            f"/api/replay/{RUSH_FIXTURE.name}/state", params={"asOf": earlier_as_of}
-        )
-        assert CorridorFrame.model_validate(earlier.json()).service_alerts == []
-        payload = client.get("/api/service-alerts")
-        assert payload.status_code == 200
-        assert payload.headers["cache-control"] == "no-store"
-        assert ServiceAlertsPayload.model_validate(payload.json()) == ServiceAlertsPayload(
-            as_of=last_as_of, alerts=[alert]
-        )
 
-
-def test_checked_in_replay_api_serves_empty_alerts_without_failing():
-    settings = Settings(
-        mode="replay",
-        fixtures_dir=REPO_FIXTURES,
-        default_recording_id=RUSH_FIXTURE.name,
-    )
+def test_checked_in_replay_api_serves_empty_alerts_without_failing(
+    real_replay_client: TestClient,
+):
     manifest = RecordingManifest.model_validate_json((RUSH_FIXTURE / "manifest.json").read_text())
     first_as_of = manifest.first_selectable_as_of
-    with TestClient(create_app(settings)) as client:
-        payload = client.get("/api/service-alerts")
-        assert payload.status_code == 200
-        assert ServiceAlertsPayload.model_validate(payload.json()).alerts == []
-        frame = client.get(
-            f"/api/replay/{RUSH_FIXTURE.name}/state", params={"asOf": first_as_of}
-        )
-        assert frame.status_code == 200
-        assert CorridorFrame.model_validate(frame.json()).service_alerts == []
-        other = client.get(
-            f"/api/replay/{OBSERVED_FIXTURE.name}/manifest"
-        )
-        assert other.status_code == 200
-        other_tick = other.json()["ticks"][0]["tick_closed_at"]
-        other_frame = client.get(
-            f"/api/replay/{OBSERVED_FIXTURE.name}/state", params={"asOf": other_tick}
-        )
-        assert other_frame.status_code == 200
-        assert CorridorFrame.model_validate(other_frame.json()).service_alerts == []
+    client = real_replay_client
+    payload = client.get("/api/service-alerts")
+    assert payload.status_code == 200
+    assert ServiceAlertsPayload.model_validate(payload.json()).alerts == []
+    frame = client.get(
+        f"/api/replay/{RUSH_FIXTURE.name}/state", params={"asOf": first_as_of}
+    )
+    assert frame.status_code == 200
+    assert CorridorFrame.model_validate(frame.json()).service_alerts == []
+    other = client.get(
+        f"/api/replay/{OBSERVED_FIXTURE.name}/manifest"
+    )
+    assert other.status_code == 200
+    other_tick = other.json()["ticks"][0]["tick_closed_at"]
+    other_frame = client.get(
+        f"/api/replay/{OBSERVED_FIXTURE.name}/state", params={"asOf": other_tick}
+    )
+    assert other_frame.status_code == 200
+    assert CorridorFrame.model_validate(other_frame.json()).service_alerts == []
 
 
 # --- live API snapshot ----------------------------------------------------------------------

@@ -1,11 +1,13 @@
 .PHONY: verify verify-browser export-openapi export-demo deploy-demo dev-backend dev-web probe-feeds
 
 UV := uv run --directory backend
+# 0 runs the suite serially.
+PYTEST_WORKERS ?= 3
 
 verify:
 	$(UV) ruff check
 	$(UV) ty check
-	$(UV) pytest
+	$(UV) pytest -n $(PYTEST_WORKERS)
 	$(UV) python -m app.export_openapi | diff -u web/openapi.json -
 	pnpm --dir web exec openapi-typescript openapi.json -o src/api/schema.d.ts --check
 	pnpm --dir web typecheck && pnpm --dir web build

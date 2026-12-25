@@ -14,7 +14,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["ruff", "ty", "pytest", "anyio"]
+dev = ["ruff", "ty", "pytest", "pytest-xdist", "anyio"]
 
 [tool.uv]
 package = false
@@ -25,4 +25,5 @@ target-version = "py312"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["--dist=loadgroup"]
 pythonpath = ["."]

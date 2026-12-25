@@ -8,7 +8,13 @@ on:
 
 jobs:
   verify:
+    name: ${{ matrix.target }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [verify, verify-browser]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -25,12 +31,12 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - run: uv sync --directory backend --locked
       - run: pnpm --dir web install --frozen-lockfile
-      - run: make verify
-      - run: pnpm --dir web exec playwright install --with-deps --only-shell chromium
-      - id: browser_tests
-        run: make verify-browser
+      - if: matrix.target == 'verify-browser'
+        run: pnpm --dir web exec playwright install --with-deps --only-shell chromium
+      - id: target
+        run: make ${{ matrix.target }}
       - uses: actions/upload-artifact@v7
-        if: failure() && steps.browser_tests.outcome == 'failure'
+        if: matrix.target == 'verify-browser' && failure() && steps.target.outcome == 'failure'
         with:
           name: browser-regression-results
           path: web/test-results/
