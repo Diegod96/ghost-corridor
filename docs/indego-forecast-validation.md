@@ -22,6 +22,27 @@ windows now emit that persistence projection instead of abstaining, which raises
 in the unfiltered all-window backtest; the detector still separately requires a declining window
 before emitting low-availability evidence.
 
+## Held-out protocol
+
+This split and these rules were committed before any candidate was scored.
+
+- **Tune:** CityBikes origins before October 22, 2026, 00:00 ET (epoch `1792641600`). Tuning reads a
+  copy of the file cut at that time, so no tuning outcome comes from a test date.
+- **Test:** CityBikes origins from October 22, 00:00 ET to the end of the file. Only the current model
+  and one final candidate are scored on it, once each. Nothing is tuned after that.
+- **Regression check:** the December 11 replay. It influenced the current constants, so it is not
+  held-out data. It is scored only after the final candidate is fixed and never used to choose it.
+- **What may change:** how much of the trend is projected. The slope, net change and decline gate
+  stay the same, so every candidate is scored on the same declining windows.
+- **Choice:** the lowest average of bikes and docks detector-filtered MAE on the tune dates, among
+  candidates that beat the current model on both series there and still fire the seeded dock
+  incidents in `test_recorded_dock_scenarios`.
+- **Ship only if** the final candidate has lower detector-filtered MAE than the current model on the
+  test dates and on December 11, for both bikes and docks. Otherwise the model stays as it is.
+
+The current constants were chosen on the whole October file, test dates included. That can only
+flatter the current model in this comparison.
+
 ## Coverage and accuracy
 
 Dates below use Philadelphia time. Each candidate is a distinct station observation, counted
