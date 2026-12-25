@@ -6,8 +6,9 @@ All-window evaluation on the October 2026 CityBikes records now beats persistenc
 observations, while the December 11 observed replay narrows the previous linear model's error gap
 substantially on both all-window and detector-filtered subsets. The detector still emits
 low-availability evidence only for declining windows. Routine minute-by-minute performance across
-several days remains unverified, and the tuning constants were chosen against these evaluated
-datasets with no held-out split.
+several days remains unverified. The tuning constants were chosen on these same datasets, so the
+full-month figures below are calibration evidence. One candidate was compared with this model on the
+later October dates and not adopted, so those dates are now used.
 
 ## Model change
 
@@ -21,6 +22,85 @@ extrapolation at 15 reports. All other windows project the current count (persis
 windows now emit that persistence projection instead of abstaining, which raises forecast coverage
 in the unfiltered all-window backtest; the detector still separately requires a declining window
 before emitting low-availability evidence.
+
+## Held-out protocol
+
+This split and these rules were committed before any candidate was scored.
+
+- **Tune:** CityBikes origins before October 22, 2026, 00:00 ET (epoch `1792641600`). Tuning reads a
+  copy of the file cut at that time, so no tuning outcome comes from a test date.
+- **Test:** CityBikes origins from October 22, 00:00 ET to the end of the file. Only the current model
+  and one final candidate are scored on it, once each. Nothing is tuned after that.
+- **Regression check:** the December 11 replay. It influenced the current constants, so it is not
+  held-out data. It is scored only after the final candidate is fixed and never used to choose it.
+- **What may change:** how much of the trend is projected. The slope, net change and decline gate
+  stay the same, so every candidate is scored on the same declining windows.
+- **Choice:** the lowest average of bikes and docks detector-filtered MAE on the tune dates, among
+  candidates that beat the current model on both series there and still fire the seeded dock
+  incidents in `test_recorded_dock_scenarios`.
+- **Ship only if** the final candidate has lower detector-filtered MAE than the current model on the
+  test dates and on December 11, for both bikes and docks. Otherwise the model stays as it is.
+
+The current constants were chosen on the whole October file, test dates included. That can only
+flatter the current model in this comparison.
+
+### Baseline on this split
+
+Detector-filtered scores for the current model, which is the revised model described above.
+
+| CityBikes dates | Series | Forecasts / scored | Forecast MAE | Persistence MAE | TP / FP / FN / TN | Precision / recall / FPR |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| Tune, through October 21 | Bikes | 754 / 23,364 | 2.0062 | 2.1260 | 53 / 38 / 3,213 / 20,060 | 58.24% / 1.62% / 0.19% |
+| Tune, through October 21 | Docks | 593 / 23,364 | 2.1886 | 2.1990 | 15 / 12 / 1,126 / 22,211 | 55.56% / 1.31% / 0.05% |
+| Test, October 22–31 | Bikes | 272 / 10,990 | 1.9662 | 2.0331 | 15 / 18 / 1,307 / 9,650 | 45.45% / 1.13% / 0.19% |
+| Test, October 22–31 | Docks | 223 / 10,990 | 2.1214 | 2.2377 | 11 / 6 / 623 / 10,350 | 64.71% / 1.74% / 0.06% |
+
+### Candidate tried and not adopted
+
+One candidate was chosen on the tune dates and scored on the test dates. It projected a trend only
+after four count changes in one direction and with at least four bikes or docks left. The trend
+weight started at 0.20 instead of 0.15, and the 80% span rule was dropped.
+
+| Detector-filtered MAE | Series | Current model | Candidate | Persistence |
+| --- | --- | ---: | ---: | ---: |
+| Test, October 22–31 | Bikes | 1.9662 | 1.9528 | 2.0331 |
+| Test, October 22–31 | Docks | 2.1214 | 2.0925 | 2.2377 |
+| December 11 (regression check) | Bikes | 1.6163 | 0.7328 | 0.7328 |
+| December 11 (regression check) | Docks | 1.9234 | 0.8835 | 0.8835 |
+
+The candidate's code is commit `6d587b2` on the `feature/forecast-holdout-model` branch. It met the
+error rule above, but was not adopted for two reasons:
+
+- **The held-out gain is within noise.** The mean improvement was 0.0134 bikes (95% interval -0.0086
+  to 0.0335) and 0.0289 docks (-0.0198 to 0.0640), resampling whole dates.
+- **A station could look better as it emptied.** The trend switched off below four bikes or docks, so
+  the projection jumped back up. Seeded station 3039 went from 4 bikes, projected 0 (high severity)
+  at 08:45 to 3 bikes, projected 3 (medium) at 08:46.
+
+On December 11 the candidate equaled persistence because it projected no trend in any window. At the
+detector's reporting level (30% of capacity, or two if higher), that removed 82 flags (30 bikes, 52
+docks) from the scored declining windows. All 82 were false: the count 15 minutes later was above
+that level. No flags at that level changed on the test dates. The current model's false flags on
+December 11 remain a known weakness.
+
+At the two-or-fewer level used in the alert tables, the candidate lost some true alerts too:
+
+| Detector-filtered alerts, true / false | Series | Current model | Candidate |
+| --- | --- | ---: | ---: |
+| Test, October 22–31 | Bikes | 15 / 18 | 14 / 16 |
+| Test, October 22–31 | Docks | 11 / 6 | 11 / 5 |
+| December 11 | Bikes | 48 / 4 | 39 / 0 |
+| December 11 | Docks | 36 / 23 | 32 / 8 |
+
+Its error on the synthetic seeded demo rose from 2.1838 to 2.9855 bikes and from 1.6558 to 2.4217
+docks. That was not part of the error rule.
+
+The search covered about 149,000 settings, many of them equivalent, on 1,347 tune windows. The
+search, intervals and flag outcomes came from one-off scripts that are not in the repository. Both
+models were run on the test dates again to get the flag outcomes. Nothing was tuned afterwards.
+
+**October 22–31 is now used.** The next candidate needs new test dates, ideally several days of
+minute-level captures.
 
 ## Coverage and accuracy
 
@@ -144,9 +224,9 @@ This table uses the same detector decline gate as the detector-filtered accuracy
 ## Limitations and tuning honesty
 
 - The constants `0.8` (span fraction), `1.0` (move consistency), `0.15` (damping floor), and `10`
-  (reports per damping step) were chosen by inspecting these same evaluated datasets. There is no
-  held-out validation split, so the measurements are calibration evidence rather than unbiased
-  out-of-sample estimates.
+  (reports per damping step) were chosen by inspecting these same evaluated datasets. They saw
+  every October date, so even the test-date baseline above is not an unbiased estimate for this
+  model.
 - On the unfiltered December 11 observed replay the revised model still has slightly higher MAE
   than persistence (0.3441 vs 0.3076 bikes; 0.3424 vs 0.3059 docks). On the identical
   detector-filtered declining windows it also remains above persistence (1.6163 vs 0.7328 bikes;
@@ -175,6 +255,10 @@ curl -fL https://storage.googleapis.com/bike-sharing-history/stations-v3/philade
 shasum -a 256 tmp/forecast-validation/*.parquet
 
 uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --json
+# Tune copy: nothing captured on or after October 22 ET. Then the test dates.
+uv run --directory backend python -c "import duckdb; duckdb.sql(\"COPY (FROM '../tmp/forecast-validation/202610-indego-stats.parquet' WHERE epoch(timestamp) < 1792641600) TO '../tmp/forecast-validation/tune.parquet'\")"
+uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/tune.parquet --json
+uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --min-as-of 1792641600 --json
 uv run --directory backend python scripts/eval_forecast.py --archive ../tmp/forecast-validation/2026-Nov.parquet --json
 uv run --directory backend python scripts/eval_forecast.py --fixture ../fixtures/observed-phl-2026-12-11-pm --json
 uv run --directory backend python scripts/eval_forecast.py --json
