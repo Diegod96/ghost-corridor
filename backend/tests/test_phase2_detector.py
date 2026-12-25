@@ -962,19 +962,17 @@ def recorded_con():
     con.close()
 
 
-@pytest.fixture(scope="module")
-def recorded_frames(recorded_con: duckdb.DuckDBPyConnection) -> dict[int, CorridorFrame]:
-    return {
-        t: compute_frame(recorded_con, t, recording_id=MANIFEST.recording_id) for t in SELECTABLE
-    }
+@pytest.fixture
+def recorded_frames(rush_hour_frames: Mapping[int, CorridorFrame]) -> Mapping[int, CorridorFrame]:
+    return rush_hour_frames
 
 
-def _minutes(frames: dict[int, CorridorFrame], kind: EvidenceKind, trip_id: str) -> set[str]:
+def _minutes(frames: Mapping[int, CorridorFrame], kind: EvidenceKind, trip_id: str) -> set[str]:
     return {_hm(t) for t, f in frames.items() if trip_id in _ids(f, kind)}
 
 
 def test_recorded_frames_are_deterministic(
-    recorded_con: duckdb.DuckDBPyConnection, recorded_frames: dict[int, CorridorFrame]
+    recorded_con: duckdb.DuckDBPyConnection, recorded_frames: Mapping[int, CorridorFrame]
 ):
     assert len(SELECTABLE) == 30 and (_hm(SELECTABLE[0]), _hm(SELECTABLE[-1])) == ("08:30", "08:59")
     for t in (SELECTABLE[0], SELECTABLE[12], SELECTABLE[-1]):
@@ -983,7 +981,7 @@ def test_recorded_frames_are_deterministic(
         assert a == b == recorded_frames[t].model_dump_json()
 
 
-def test_recorded_frames_readiness_and_gates(recorded_frames: dict[int, CorridorFrame]):
+def test_recorded_frames_readiness_and_gates(recorded_frames: Mapping[int, CorridorFrame]):
     for t, frame in recorded_frames.items():
         assert frame.frame_id == f"{MANIFEST.recording_id}:{t}"
         assert frame.core_ready is True and frame.linkage_ready is True, _hm(t)
@@ -992,7 +990,7 @@ def test_recorded_frames_readiness_and_gates(recorded_frames: dict[int, Corridor
             assert frame.gate_status[f"route:{route_id}"] == "ok", (_hm(t), route_id)
 
 
-def test_recorded_bus_scenarios(recorded_frames: dict[int, CorridorFrame]):
+def test_recorded_bus_scenarios(recorded_frames: Mapping[int, CorridorFrame]):
     frames = recorded_frames
     assert _minutes(frames, "suspected_ghost", "963519")
     ghost = _one(
@@ -1012,7 +1010,7 @@ def test_recorded_bus_scenarios(recorded_frames: dict[int, CorridorFrame]):
     assert "EV-BUNCH-girard-967142-967203" in bunches
 
 
-def test_recorded_dock_scenarios(recorded_frames: dict[int, CorridorFrame]):
+def test_recorded_dock_scenarios(recorded_frames: Mapping[int, CorridorFrame]):
     starved = set().union(
         *(_ids(f, "dock_starvation", "station_id") for f in recorded_frames.values())
     )
@@ -1035,7 +1033,7 @@ def test_recorded_dock_scenarios(recorded_frames: dict[int, CorridorFrame]):
         assert "Bike availability fell during the same service gap" in e.summary
 
 
-def test_recorded_evidence_language_and_unique_ids(recorded_frames: dict[int, CorridorFrame]):
+def test_recorded_evidence_language_and_unique_ids(recorded_frames: Mapping[int, CorridorFrame]):
     banned = ("caused_by", "caused by", "because of")
     for t, frame in recorded_frames.items():
         ids = [e.evidence_id for e in frame.evidence]

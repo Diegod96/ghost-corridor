@@ -2,7 +2,7 @@
 
 Fully offline. LLM calls go to pydantic-ai `FunctionModel` (which never checks
 ALLOW_MODEL_REQUESTS); app/policy/HTTP tests use a 2-tick Parquet bundle built in tmp from the
-committed fixture, and one module-scoped group exercises the shipped recordings.
+committed fixture, and one group sharing conftest replays exercises the shipped recordings.
 """
 
 import asyncio
@@ -12,7 +12,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -56,7 +56,6 @@ from app.db import (
     load_tables_from_parquet,
     open_connection,
 )
-from app.detector import compute_frame
 from app.feeds import FeedFetchOutcome, fetch_feed
 from app.gtfs_etl import build_static_payload
 from app.main import STATIC_TABLES, AppRuntime, create_app
@@ -1282,38 +1281,14 @@ def test_poll_once_prunes_history_beyond_retention(tiny_fixtures: Path):
 
 
 @pytest.fixture(scope="module")
-def exported(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, RecordingsIndex]:
-    out = tmp_path_factory.mktemp("export") / "demo"
-    index = export_replay_bundle(REAL_FIXTURES_DIR, out, default_recording_id=REAL_ID)
-    return out, index
-
-
-@pytest.fixture(scope="module")
-def canonical_real() -> tuple[StaticPayload, dict[int, CorridorFrame]]:
-    """An independent single-thread DuckDB computing the expected payloads."""
+def canonical_static() -> StaticPayload:
+    """An independent single-thread DuckDB computing the expected static payload."""
     con = open_connection(threads=1)
     try:
         load_tables_from_parquet(con, REAL_FIXTURES_DIR / REAL_ID)
-        static = build_static_payload(con)
-        frames = {
-            t.tick_closed_at: compute_frame(con, t.tick_closed_at, recording_id=REAL_ID)
-            for t in REAL_MANIFEST.ticks
-        }
+        return build_static_payload(con)
     finally:
         con.close()
-    return static, frames
-
-
-@pytest.fixture(scope="module")
-def real_replay_client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
-    startup_path = tmp_path_factory.mktemp("startup") / "replay.json"
-    replay_export.export_startup_bundle(REAL_FIXTURES_DIR, startup_path)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(models, "ALLOW_MODEL_REQUESTS", models.ALLOW_MODEL_REQUESTS)
-        mp.setattr(replay_export, "STARTUP_BUNDLE_PATH", startup_path)
-        app = create_app(Settings(mode="replay", fixtures_dir=REAL_FIXTURES_DIR))
-        with TestClient(app) as client:
-            yield client
 
 
 def test_export_paths_and_urls_are_colon_free(exported: tuple[Path, RecordingsIndex]):
@@ -1345,12 +1320,13 @@ def test_export_paths_and_urls_are_colon_free(exported: tuple[Path, RecordingsIn
 
 def test_export_is_byte_identical_to_independent_computation(
     exported: tuple[Path, RecordingsIndex],
-    canonical_real: tuple[StaticPayload, dict[int, CorridorFrame]],
+    canonical_static: StaticPayload,
+    rush_hour_frames: Mapping[int, CorridorFrame],
 ):
     out, _ = exported
     rec = out / REAL_ID
-    static, frames = canonical_real
-    assert (rec / "static.json").read_text() == canonical(static)
+    frames = rush_hour_frames
+    assert (rec / "static.json").read_text() == canonical(canonical_static)
     manifest = RecordingManifest.model_validate_json((rec / "manifest.json").read_text())
     assert [t.tick_closed_at for t in manifest.ticks] == list(frames)
     for tick in manifest.ticks:
