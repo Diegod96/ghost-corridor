@@ -183,9 +183,9 @@ def test_observed_detector_evidence_at_the_first_selectable_tick():
     assert Counter(record.kind for record in frame.evidence) == {
         "bunching": 4,
         "canceled": 62,
-        "coincident_pressure": 4,
-        "dock_overflow": 3,
-        "dock_starvation": 5,
+        "coincident_pressure": 2,
+        "dock_overflow": 2,
+        "dock_starvation": 2,
         "late": 7,
         "late_block_start": 6,
         "prediction_available_gps_missing": 2,

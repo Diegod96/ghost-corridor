@@ -73,11 +73,30 @@ def test_consistent_full_window_trend_is_projected():
     assert forecast.rebalance_reset is False
 
 
+@pytest.mark.parametrize(
+    ("counts", "projected"),
+    [
+        ((12, 11, 10, 9, 8), 5.0),  # four agreeing moves: 0.2 of a 15-bike decline
+        ((12, 12, 11, 10, 9), 9.0),  # three moves
+        ((12, 11, 10, 11, 9, 8), 8.0),  # one move disagrees
+        ((8, 7, 6, 5, 4), 1.0),  # four left
+        ((7, 6, 5, 4, 3), 3.0),  # three left
+    ],
+)
+def test_trend_needs_four_agreeing_moves_and_four_left(counts, projected):
+    points = [(60 * i, value) for i, value in enumerate(counts)]
+    forecast = forecast_station_series(
+        "station", "bikes", points, as_of=points[-1][0], effective_capacity=20
+    )
+    assert forecast is not None
+    assert forecast.projected_value == pytest.approx(projected)
+
+
 def test_detector_filtered_evaluation_applies_decline_gate():
     with open_connection() as con:
         for i in range(5):
             _put(con, START + 60 * i, 1, station="flat")
-        for i, bikes in enumerate((5, 4, 3, 2, 1)):
+        for i, bikes in enumerate((9, 8, 7, 6, 5)):
             _put(con, START + 60 * i, bikes, station="declining")
         _put(con, TARGET, 1, station="flat")
         _put(con, TARGET, 1, station="declining")

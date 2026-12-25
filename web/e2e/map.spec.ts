@@ -5,7 +5,7 @@ import { test } from "./fixtures";
 test.use({ launchOptions: { args: ["--use-angle=swiftshader"] } });
 
 test("grouped map reports cycle, stay in sync with keyboard selection and clear incompatible filters", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?mode=replay&recording=rush-hour-phl&asOf=1796650320");
   const map = page.getByRole("region", { name: "Corridor map", exact: true });
   const feed = page.getByRole("region", { name: "Incident feed" });
   const shared = map.getByRole("button", { name: /Low bikes.*2 reports/ });

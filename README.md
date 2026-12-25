@@ -25,7 +25,7 @@ For current feed data, open [Live Mode on Fly.io](https://ghost-corridor.fly.dev
 | Simulated vehicle positions | `1,643` distinct trips across `1,001` simulated vehicle IDs |
 | Philadelphia map coverage | `4` corridors, `254` SEPTA stops, `327` Indego stations |
 | Seeded replay | `60` minutes with `30` selectable ticks after warmup |
-| Observed replay | `60` minutes with `30` selectable ticks; `125` active incidents on its first selectable frame, `90` without map locations |
+| Observed replay | `60` minutes with `30` selectable ticks; `119` active incidents on its first selectable frame, `90` without map locations |
 | Deterministic evidence kinds | `10`, produced by `5` DuckDB passes |
 | Offline verification | `pytest` covers ingestion, detection, service alerts, replay, and the API. CI also runs Playwright browser tests and checks OpenAPI-to-TypeScript schema drift. |
 | Demo hosting cost | `$0/mo` static replay on Cloudflare Workers |

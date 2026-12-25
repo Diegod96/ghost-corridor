@@ -1,27 +1,22 @@
 # Indego 15-minute forecast validation
 
-The revised model anchors projections on the latest reported count, extrapolates an OLS trend only
-when the window shows a sustained one-directional move, and otherwise falls back to persistence.
-All-window evaluation on the October 2026 CityBikes records now beats persistence on forecasted
-observations, while the December 11 observed replay narrows the previous linear model's error gap
-substantially on both all-window and detector-filtered subsets. The detector still emits
-low-availability evidence only for declining windows. Routine minute-by-minute performance across
-several days remains unverified. The tuning constants were chosen on these same datasets, so the
-full-month figures below are calibration evidence. The held-out baseline scores the same model on
-the later October dates alone, for comparison with future candidates.
+On held-out dates the current model has slightly lower error than the previous one and than keeping
+the current count (persistence), for both bikes and docks. The gain over the previous model is
+small, and its 95% intervals include zero. On the December 11 replay the error on declining windows
+fell by more than half. It now equals persistence there, because the model no longer projects a
+trend in any window. Routine minute-by-minute accuracy across several days is still untested.
 
-## Model change
+## Model
 
-The previous linear model projected an OLS line 15 minutes past `as_of` for any window whose net
-change was at least two bikes or docks. The revised model keeps the same 15-minute history window,
-rebalance-jump reset, and capacity clamp, but anchors the projection on the latest reported count.
-It applies the OLS slope only when the window spans at least 80% of the lookback (or every report
-interval changed), has at least two directional moves, and every nonzero move points the same way.
-Damping starts at 0.15 and grows by 0.10 per report beyond the five-report minimum, reaching full
-extrapolation at 15 reports. All other windows project the current count (persistence). Flat
-windows now emit that persistence projection instead of abstaining, which raises forecast coverage
-in the unfiltered all-window backtest; the detector still separately requires a declining window
-before emitting low-availability evidence.
+The projection starts from the latest reported count, using the same 15-minute history window,
+rebalance-jump reset and capacity clamp as before. It adds a trend only when all of these hold:
+
+- The window has at least four changes in count, all in the same direction. The previous model
+  needed two, plus a window that covered 80% of the lookback.
+- At least four bikes or docks remain. Declines below that tended to reverse on the tune dates.
+
+The trend weight starts at 0.20 (previously 0.15). From eight reports up it is 0.10 for each report
+beyond five, reaching full extrapolation at 15. Every other window projects the current count.
 
 ## Held-out protocol
 
@@ -29,209 +24,182 @@ This split and these rules were committed before any candidate was scored.
 
 - **Tune:** CityBikes origins before October 22, 2026, 00:00 ET (epoch `1792641600`). Tuning reads a
   copy of the file cut at that time, so no tuning outcome comes from a test date.
-- **Test:** CityBikes origins from October 22, 00:00 ET to the end of the file. Only the current model
+- **Test:** CityBikes origins from October 22, 00:00 ET to the end of the file. Only the previous model
   and one final candidate are scored on it, once each. Nothing is tuned after that.
-- **Regression check:** the December 11 replay. It influenced the current constants, so it is not
+- **Regression check:** the December 11 replay. It influenced the previous constants, so it is not
   held-out data. It is scored only after the final candidate is fixed and never used to choose it.
 - **What may change:** how much of the trend is projected. The slope, net change and decline gate
   stay the same, so every candidate is scored on the same declining windows.
 - **Choice:** the lowest average of bikes and docks detector-filtered MAE on the tune dates, among
-  candidates that beat the current model on both series there and still fire the seeded dock
+  candidates that beat the previous model on both series there and still fire the seeded dock
   incidents in `test_recorded_dock_scenarios`.
-- **Ship only if** the final candidate has lower detector-filtered MAE than the current model on the
+- **Ship only if** the final candidate has lower detector-filtered MAE than the previous model on the
   test dates and on December 11, for both bikes and docks. Otherwise the model stays as it is.
 
-The current constants were chosen on the whole October file, test dates included. That can only
-flatter the current model in this comparison.
+The previous model's constants were chosen on the whole October file, test dates included. That can only
+flatter that model in this comparison.
 
-### Baseline on this split
+## Detector-filtered error
 
-Detector-filtered scores for the current model.
+These rows use the detector's decline gate (`slope_per_s < 0` and `delta <= -indego_min_delta`), so
+they cover the windows that can produce dock evidence. They leave out its severity, adjacency and
+per-corridor steps. Each row compares the models on identical windows.
 
-| CityBikes dates | Series | Forecasts / scored | Forecast MAE | Persistence MAE | TP / FP / FN / TN | Precision / recall / FPR |
-| --- | --- | ---: | ---: | ---: | --- | --- |
-| Tune, through October 21 | Bikes | 754 / 23,364 | 2.0062 | 2.1260 | 53 / 38 / 3,213 / 20,060 | 58.24% / 1.62% / 0.19% |
-| Tune, through October 21 | Docks | 593 / 23,364 | 2.1886 | 2.1990 | 15 / 12 / 1,126 / 22,211 | 55.56% / 1.31% / 0.05% |
-| Test, October 22–31 | Bikes | 272 / 10,990 | 1.9662 | 2.0331 | 15 / 18 / 1,307 / 9,650 | 45.45% / 1.13% / 0.19% |
-| Test, October 22–31 | Docks | 223 / 10,990 | 2.1214 | 2.2377 | 11 / 6 / 623 / 10,350 | 64.71% / 1.74% / 0.06% |
-
-### These test dates are used
-
-One candidate has been scored on October 22–31. It asked for four count changes in one direction
-and at least four bikes or docks left before projecting a trend. Its held-out error was 1.9528
-bikes and 2.0925 docks, within noise of the current model (both 95% intervals include zero). On
-December 11 it matched persistence. It also made a draining station look better below four bikes,
-because the projection jumped back up. It met the error rule above, but is not part of this
-model. The next candidate needs new test dates, ideally several days of minute-level captures.
-
-## Coverage and accuracy
-
-Dates below use Philadelphia time. Each candidate is a distinct station observation, counted
-separately for bikes and open docks. Truth coverage is the share of candidates with a timely,
-usable outcome. Forecast coverage is the share of those outcomes for which the model produced a
-projection. The two mean absolute errors (MAE) in each row use the same forecasted observations.
-
-### All-window (unfiltered) results
-
-These rows score every scored outcome, including flat and rising windows.
-
-| Input | Series | Candidates | Scored | Truth coverage | Forecasts | Forecast coverage | Forecast MAE | Persistence MAE |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| CityBikes observed count changes | Bikes | 312,009 | 34,356 | 11.01% | 2,762 | 8.04% | 1.9648 | 2.0163 |
-| CityBikes observed count changes | Docks | 312,009 | 34,356 | 11.01% | 2,762 | 8.04% | 1.9377 | 1.9859 |
-| Bike Sharing History observed snapshots | Bikes | 1,154,150 | 3,203 | 0.28% | 0 | 0% | n/a | n/a |
-| Bike Sharing History observed snapshots | Docks | 1,154,150 | 3,203 | 0.28% | 0 | 0% | n/a | n/a |
-| December 11 observed replay | Bikes | 19,021 | 14,428 | 75.85% | 13,076 | 90.63% | 0.3441 | 0.3076 |
-| December 11 observed replay | Docks | 19,021 | 14,428 | 75.85% | 13,076 | 90.63% | 0.3424 | 0.3059 |
-| Schedule-seeded demo | Bikes | 19,560 | 14,670 | 75.00% | 13,325 | 90.83% | 0.0251 | 0.0351 |
-| Schedule-seeded demo | Docks | 19,560 | 14,670 | 75.00% | 13,325 | 90.83% | 0.0251 | 0.0351 |
-
-### Detector-filtered results
-
-This applies the shipped detector's decline gate (`forecast.slope_per_s < 0` and
-`forecast.delta <= -indego_min_delta`) before scoring, mirroring `backend/app/detector.py`'s
-window filter. It does not model the detector's severity, corridor-adjacency, or per-corridor
-deduplication gates, so it is a station-series view of the shipped decline window rather than a
-count of live evidence records. Filtered-out outcomes are scored as abstentions for alert metrics.
-
-| Input | Series | Forecasts / scored | Forecast coverage | Forecast MAE | Persistence MAE |
+| Input | Series | Forecasts / scored | Previous MAE | Current MAE | Persistence MAE |
 | --- | --- | ---: | ---: | ---: | ---: |
-| CityBikes observed count changes | Bikes | 1,026 / 34,356 | 2.99% | 1.9956 | 2.1014 |
-| CityBikes observed count changes | Docks | 816 / 34,356 | 2.38% | 2.1703 | 2.2096 |
-| Bike Sharing History observed snapshots | Bikes | 0 / 3,203 | 0% | n/a | n/a |
-| Bike Sharing History observed snapshots | Docks | 0 / 3,203 | 0% | n/a | n/a |
-| December 11 observed replay | Bikes | 247 / 14,428 | 1.71% | 1.6163 | 0.7328 |
-| December 11 observed replay | Docks | 249 / 14,428 | 1.73% | 1.9234 | 0.8835 |
-| Schedule-seeded demo | Bikes | 25 / 14,670 | 0.17% | 2.1838 | 4.8800 |
-| Schedule-seeded demo | Docks | 16 / 14,670 | 0.11% | 1.6558 | 5.7500 |
+| Held-out CityBikes, October 22–31 | Bikes | 272 / 10,990 | 1.9662 | 1.9528 | 2.0331 |
+| Held-out CityBikes, October 22–31 | Docks | 223 / 10,990 | 2.1214 | 2.0925 | 2.2377 |
+| December 11 replay (regression check) | Bikes | 247 / 14,428 | 1.6163 | 0.7328 | 0.7328 |
+| December 11 replay (regression check) | Docks | 249 / 14,428 | 1.9234 | 0.8835 | 0.8835 |
+| Tune CityBikes, through October 21 | Bikes | 754 / 23,364 | 2.0062 | 1.9768 | 2.1260 |
+| Tune CityBikes, through October 21 | Docks | 593 / 23,364 | 2.1886 | 2.1834 | 2.1990 |
+| Seeded demo (synthetic) | Bikes | 25 / 14,670 | 2.1838 | 2.9855 | 4.8800 |
+| Seeded demo (synthetic) | Docks | 16 / 14,670 | 1.6558 | 2.4217 | 5.7500 |
 
-### Before and after the model change
+Paired improvement over the previous model, resampling whole dates (4,000 draws):
 
-**All-window (unfiltered):** these before/after MAE values compare different forecasted window
-subsets, because the revised model emits persistence for flat and weak windows instead of
-abstaining (observed-replay coverage rose from 3.44% to 90.63%). Use this table for the overall
-backtest change, not as a fixed-window comparison.
+| Held-out series | Projections changed | Mean improvement | 95% interval | Dates better / worse |
+| --- | ---: | ---: | ---: | ---: |
+| Bikes | 80 of 272 | 0.0134 | -0.0086 to 0.0335 | 8 / 2 of 10 |
+| Docks | 69 of 223 | 0.0289 | -0.0198 to 0.0640 | 6 / 3 of 10 |
 
-| Input | Series | Forecast coverage (old -> new) | Forecast MAE (old -> new) | Paired persistence MAE (old -> new) |
-| --- | --- | --- | --- | --- |
-| CityBikes changes | Bikes | 5.42% -> 8.04% | 3.6181 -> 1.9648 | 2.1424 -> 2.0163 |
-| CityBikes changes | Docks | 5.40% -> 8.04% | 3.6177 -> 1.9377 | 2.1482 -> 1.9859 |
-| December 11 observed replay | Bikes | 3.44% -> 90.63% | 2.7725 -> 0.3441 | 0.8085 -> 0.3076 |
-| December 11 observed replay | Docks | 3.37% -> 90.63% | 2.7506 -> 0.3424 | 0.8086 -> 0.3059 |
-| Schedule-seeded demo | Bikes | 0.28% -> 90.83% | 2.3291 -> 0.0251 | 5.2195 -> 0.0351 |
-| Schedule-seeded demo | Docks | 0.28% -> 90.83% | 2.3291 -> 0.0251 | 5.2195 -> 0.0351 |
-
-**Detector-filtered:** old and new rows cover the identical declining-window subset (same forecast
-counts and coverage), so these are apples-to-apples comparisons of the shipped decline window.
-Persistence MAE is identical within each row by construction.
-
-| Input | Series | Forecasts / coverage | Forecast MAE (old -> new) | Persistence MAE | Alert precision / recall / FPR (old -> new) |
-| --- | --- | --- | --- | ---: | --- |
-| CityBikes changes | Bikes | 1,026 / 2.99% | 3.2204 -> 1.9956 | 2.1014 | 33.09% / 3.01% / 0.94% -> 54.84% / 1.48% / 0.19% |
-| CityBikes changes | Docks | 816 / 2.38% | 4.0885 -> 2.1703 | 2.2096 | 30.00% / 3.55% / 0.45% -> 59.09% / 1.46% / 0.06% |
-| December 11 observed replay | Bikes | 247 / 1.71% | 2.5859 -> 1.6163 | 0.7328 | 61.54% / 1.57% / 0.26% -> 92.31% / 1.57% / 0.04% |
-| December 11 observed replay | Docks | 249 / 1.73% | 2.9576 -> 1.9234 | 0.8835 | 47.95% / 2.46% / 0.29% -> 61.02% / 2.53% / 0.18% |
-| Schedule-seeded demo | Bikes | 25 / 0.17% | 2.5826 -> 2.1838 | 4.8800 | 100% / 0.28% / 0% -> 100% / 0.31% / 0% |
-| Schedule-seeded demo | Docks | 16 / 0.11% | 1.9331 -> 1.6558 | 5.7500 | n/a / 0% / 0% -> n/a / 0% / 0% |
-
-- **CityBikes `202610` export.** September 30, 20:00:24 through October 31, 19:59:31, 2026 ET. Scored outcomes came from 301 stations across 32 local dates, with forecasts on 31 dates. The source keeps a row when bike or dock counts change. This selects for active stations and changing endpoints, and omits fresh reports with unchanged counts. Bike-share data by CityBikes contributors and available from [CityBikes](https://data.citybik.es/). [Collector deduplication](https://github.com/citybikes/analytics/blob/43c2ab6c26f3d81f203034c0a397f5d9ca2e3de1/collect.py)
-- **Bike Sharing History November export.** October 31, 20:01:23 through November 30, 18:49:32, 2026 ET. The 3,590 snapshots, usually about 12 minutes apart, yielded scored outcomes at 328 stations across seven dates (November 7, 8, 9, 17, 26, 27 and 29). Zero candidates had five usable reports in the detector's 15-minute history window. [Archive index](https://github.com/MaxHalford/bike-sharing-history/blob/0edbed3b6838e0d5f4df7af769fd72e5d55ab954/ARCHIVES.md)
-- **[December 11 observed replay](observed-replay.md)** covers one Friday evening from 18:19 to 19:18 ET. The evaluator used all 60 polls, including the replay warmup. It scored outcomes at 328 stations across 44 origin ticks. Keeping the current count gave lower error than extrapolating the recent trend for both series. The original capture and the compact replay produced identical results.
-- **Seeded fixture.** December 7, 2026, 08:00–08:59 ET, 60 ticks and 326 stations. The modeled ramps explain the lower paired error in this dataset. [Recording manifest](../fixtures/rush-hour-phl/manifest.json)
+The seeded demo gets worse because its ramps are built to continue, and the current model waits for
+more evidence. It is synthetic and was not a ship criterion.
 
 ## Low-availability alerts
 
-A positive means two or fewer bikes or open docks at the outcome. The forecast alert requires an
-emitted projection at or below two. An abstention produces no alert. Persistence alerts when the
-current count is at or below two. Counts are TP / FP / FN / TN. These station-level metrics cover
-all scored outcomes, including ongoing low availability and outcomes without enough history for a
-forecast. The live product additionally applies decline, severity and corridor-adjacency gates.
+A positive means two or fewer bikes or open docks at the outcome. The model alerts when its
+projection is at or below two, and persistence when the current count is. No projection means no
+alert. Every scored outcome counts, including low stations that are not declining, which the decline
+gate excludes. That is why filtered recall is very low.
 
-### All-window (unfiltered) alerts
+| Input | Series | Model | TP / FP / FN / TN | Precision / recall / FPR |
+| --- | --- | --- | --- | --- |
+| Held-out CityBikes, October 22–31 | Bikes | Previous | 15 / 18 / 1,307 / 9,650 | 45.45% / 1.13% / 0.19% |
+| Held-out CityBikes, October 22–31 | Bikes | Current | 14 / 16 / 1,308 / 9,652 | 46.67% / 1.06% / 0.17% |
+| Held-out CityBikes, October 22–31 | Bikes | Persistence | 788 / 470 / 534 / 9,198 | 62.64% / 59.61% / 4.86% |
+| Held-out CityBikes, October 22–31 | Docks | Previous | 11 / 6 / 623 / 10,350 | 64.71% / 1.74% / 0.06% |
+| Held-out CityBikes, October 22–31 | Docks | Current | 11 / 5 / 623 / 10,351 | 68.75% / 1.74% / 0.05% |
+| Held-out CityBikes, October 22–31 | Docks | Persistence | 369 / 222 / 265 / 10,134 | 62.44% / 58.20% / 2.14% |
+| December 11 replay (regression check) | Bikes | Previous | 48 / 4 / 3,008 / 11,368 | 92.31% / 1.57% / 0.04% |
+| December 11 replay (regression check) | Bikes | Current | 39 / 0 / 3,017 / 11,372 | 100% / 1.28% / 0% |
+| December 11 replay (regression check) | Bikes | Persistence | 2,878 / 70 / 178 / 11,302 | 97.63% / 94.18% / 0.62% |
+| December 11 replay (regression check) | Docks | Previous | 36 / 23 / 1,387 / 12,982 | 61.02% / 2.53% / 0.18% |
+| December 11 replay (regression check) | Docks | Current | 32 / 8 / 1,391 / 12,997 | 80.00% / 2.25% / 0.06% |
+| December 11 replay (regression check) | Docks | Persistence | 1,365 / 113 / 58 / 12,892 | 92.35% / 95.92% / 0.87% |
 
-| Input | Series | Forecast counts | Precision / recall / FPR | Persistence counts | Precision / recall / FPR |
-| --- | --- | --- | --- | --- | --- |
-| CityBikes changes | Bikes | 112 / 88 / 4,476 / 29,680 | 56.00% / 2.44% / 0.30% | 2,747 / 1,580 / 1,841 / 28,188 | 63.49% / 59.87% / 5.31% |
-| CityBikes changes | Docks | 50 / 37 / 1,725 / 32,544 | 57.47% / 2.82% / 0.11% | 1,029 / 649 / 746 / 31,932 | 61.32% / 57.97% / 1.99% |
-| Full snapshots | Bikes | 0 / 0 / 845 / 2,358 | n/a / 0% / 0% | 825 / 30 / 20 / 2,328 | 96.49% / 97.63% / 1.27% |
-| Full snapshots | Docks | 0 / 0 / 259 / 2,944 | n/a / 0% / 0% | 249 / 12 / 10 / 2,932 | 95.40% / 96.14% / 0.41% |
-| December 11 observed replay | Bikes | 2,604 / 62 / 452 / 11,310 | 97.67% / 85.21% / 0.55% | 2,878 / 70 / 178 / 11,302 | 97.63% / 94.18% / 0.62% |
-| December 11 observed replay | Docks | 1,191 / 125 / 232 / 12,880 | 90.50% / 83.70% / 0.96% | 1,365 / 113 / 58 / 12,892 | 92.35% / 95.92% / 0.87% |
-| Seeded demo | Bikes | 3,497 / 0 / 395 / 10,778 | 100% / 89.85% / 0% | 3,870 / 0 / 22 / 10,778 | 100% / 99.43% / 0% |
-| Seeded demo | Docks | 902 / 0 / 133 / 13,635 | 100% / 87.15% / 0% | 1,035 / 0 / 0 / 13,635 | 100% / 100% / 0% |
+On December 11 the current model removes all 4 false bike alerts and 15 of 23 false dock alerts. It
+also loses 9 of 48 true bike alerts and 4 of 36 true dock alerts.
 
-The previous linear model's all-window forecast alerts were: CityBikes bikes 140 / 279 / 4,448 /
-29,489 (33.41% / 3.05% / 0.94%), docks 63 / 147 / 1,712 / 32,434 (30.00% / 3.55% / 0.45%);
-observed replay bikes 48 / 30 / 3,008 / 11,342 (61.54% / 1.57% / 0.26%), docks 35 / 38 / 1,388 /
-12,967 (47.95% / 2.46% / 0.29%); seeded bikes 11 / 0 / 3,881 / 10,778 (100% / 0.28% / 0%), docks
-0 / 0 / 1,035 / 13,635 (n/a / 0% / 0%). Because flat low windows now emit persistence projections,
-unfiltered recall rises sharply on observed replay because those outcomes are no longer abstentions;
-this is why the unfiltered subset differs from the previous model.
+### Were the dropped dock flags real?
 
-### Detector-filtered alerts
+The detector reports a dock when the projection is at or below 30% of capacity, or two if that is
+higher. Here a flag is real when the count 15 minutes later was also at or below that level. These
+are scored station windows, before the adjacency and per-corridor steps.
 
-This table uses the same detector decline gate as the detector-filtered accuracy section.
+| Input | Series | Previous real / false | Current real / false | Dropped real / false |
+| --- | --- | ---: | ---: | ---: |
+| Held-out CityBikes | Bikes | 117 / 13 | 117 / 13 | 0 / 0 |
+| Held-out CityBikes | Docks | 60 / 6 | 60 / 6 | 0 / 0 |
+| December 11 | Bikes | 73 / 42 | 73 / 12 | 0 / 30 |
+| December 11 | Docks | 52 / 60 | 52 / 8 | 0 / 52 |
 
-| Input | Series | Filtered alert counts | Precision / recall / FPR | Persistence counts | Precision / recall / FPR |
-| --- | --- | --- | --- | --- | --- |
-| CityBikes changes | Bikes | 68 / 56 / 4,520 / 29,712 | 54.84% / 1.48% / 0.19% | 2,747 / 1,580 / 1,841 / 28,188 | 63.49% / 59.87% / 5.31% |
-| CityBikes changes | Docks | 26 / 18 / 1,749 / 32,563 | 59.09% / 1.46% / 0.06% | 1,029 / 649 / 746 / 31,932 | 61.32% / 57.97% / 1.99% |
-| Full snapshots | Bikes | 0 / 0 / 845 / 2,358 | n/a / 0% / 0% | 825 / 30 / 20 / 2,328 | 96.49% / 97.63% / 1.27% |
-| Full snapshots | Docks | 0 / 0 / 259 / 2,944 | n/a / 0% / 0% | 249 / 12 / 10 / 2,932 | 95.40% / 96.14% / 0.41% |
-| December 11 observed replay | Bikes | 48 / 4 / 3,008 / 11,368 | 92.31% / 1.57% / 0.04% | 2,878 / 70 / 178 / 11,302 | 97.63% / 94.18% / 0.62% |
-| December 11 observed replay | Docks | 36 / 23 / 1,387 / 12,982 | 61.02% / 2.53% / 0.18% | 1,365 / 113 / 58 / 12,892 | 92.35% / 95.92% / 0.87% |
-| Seeded demo | Bikes | 12 / 0 / 3,880 / 10,778 | 100% / 0.31% / 0% | 3,870 / 0 / 22 / 10,778 | 100% / 99.43% / 0% |
-| Seeded demo | Docks | 0 / 0 / 1,035 / 13,635 | n/a / 0% / 0% | 1,035 / 0 / 0 / 13,635 | 100% / 100% / 0% |
+All 82 flags dropped on December 11 were false. On the held-out dates the current model still
+projects a trend in 139 of 495 windows, and is closer than persistence in 97 of them.
 
-## Limitations and tuning honesty
+## All windows
 
-- The constants `0.8` (span fraction), `1.0` (move consistency), `0.15` (damping floor), and `10`
-  (reports per damping step) were chosen by inspecting these same evaluated datasets. They saw
-  every October date, so even the test-date baseline above is not an unbiased estimate for this
-  model.
-- On the unfiltered December 11 observed replay the revised model still has slightly higher MAE
-  than persistence (0.3441 vs 0.3076 bikes; 0.3424 vs 0.3059 docks). On the identical
-  detector-filtered declining windows it also remains above persistence (1.6163 vs 0.7328 bikes;
-  1.9234 vs 0.8835 docks), though it substantially improves on the previous linear model
-  (2.5859 and 2.9576). Real minute-level counts are close to a random walk, so trend extrapolation
-  adds a penalty on declining windows that revert.
-- On CityBikes the detector-filtered subset beats persistence on both series (1.9956 vs 2.1014
-  bikes; 2.1703 vs 2.2096 docks) and improves alert precision over the previous linear model, but
-  changes-only coverage is only 2.99% / 2.38% for filtered forecasts, keeping alert recall low.
-- Quiet stations with fewer than five reports abstain; a production feed that reports unchanged
-  counts frequently does not face that cap, as the observed replay's 90.63% all-window coverage
-  shows.
-- The seeded demo is synthetic and only validates the ramp scenarios; it is not evidence of
-  minute-by-minute accuracy on live traffic.
+Without the decline gate, flat and rising windows count too, and most project the current count.
+
+| Input | Series | Forecasts / scored | Previous MAE | Current MAE | Persistence MAE |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Held-out CityBikes, October 22–31 | Bikes | 714 / 10,990 | 1.9073 | 1.8983 | 1.9692 |
+| Held-out CityBikes, October 22–31 | Docks | 715 / 10,990 | 1.8747 | 1.8704 | 1.9315 |
+| December 11 replay (regression check) | Bikes | 13,076 / 14,428 | 0.3441 | 0.3076 | 0.3076 |
+| December 11 replay (regression check) | Docks | 13,076 / 14,428 | 0.3424 | 0.3059 | 0.3059 |
+| Tune CityBikes, through October 21 | Bikes | 2,048 / 23,364 | 1.9849 | 1.9805 | 2.0327 |
+| Tune CityBikes, through October 21 | Docks | 2,047 / 23,364 | 1.9596 | 1.9507 | 2.0049 |
+| Seeded demo (synthetic) | Bikes | 13,325 / 14,670 | 0.0251 | 0.0276 | 0.0351 |
+| Seeded demo (synthetic) | Docks | 13,325 / 14,670 | 0.0251 | 0.0276 | 0.0351 |
+
+## Effect on replay evidence
+
+Counts are records across the 30 selectable frames of each replay.
+
+| Replay | Evidence | Previous | Current |
+| --- | --- | ---: | ---: |
+| December 11 | Projected dock overflow | 89 | 38 |
+| December 11 | Projected dock starvation | 32 | 11 |
+| December 11 | Coincident pressure | 15 | 6 |
+| Seeded | Projected dock overflow | 4 | 4 |
+| Seeded | Projected dock starvation | 96 | 92 |
+| Seeded | Coincident pressure | 18 | 18 |
+
+All three seeded dock incidents still fire. Station 3039 first fires at 08:32 instead of 08:30, and
+is medium instead of high from 08:46 (see Limits). Station 3462 projects one to three bikes instead of zero from
+08:48.
+
+The paired intervals, flag outcomes and evidence counts came from one-off scripts that are not in the
+repository. The evaluator commands below reproduce the error and alert tables.
+
+## Data
+
+- **CityBikes `202610` export.** September 30, 20:00:24 through October 31, 19:59:31, 2026 ET. The
+  source keeps a row only when a count changes. That favors active stations, leaves out unchanged
+  reports, and limits scored outcomes to about 11% of candidates. Bike-share data by CityBikes
+  contributors, from [CityBikes](https://data.citybik.es/).
+  [Collector deduplication](https://github.com/citybikes/analytics/blob/43c2ab6c26f3d81f203034c0a397f5d9ca2e3de1/collect.py)
+- **[December 11 observed replay](observed-replay.md).** One Friday evening, 18:19 to 19:18 ET, 60
+  polls and 328 scored stations.
+- **Seeded fixture.** December 7, 2026, 08:00–08:59 ET, 60 ticks and 326 stations.
+  [Recording manifest](../fixtures/rush-hour-phl/manifest.json)
+- **Bike Sharing History November export.** Its snapshots are about 12 minutes apart, so no window
+  has the five reports a forecast needs. It cannot test this model.
+  [Archive index](https://github.com/MaxHalford/bike-sharing-history/blob/0edbed3b6838e0d5f4df7af769fd72e5d55ab954/ARCHIVES.md)
+
+## Limits
+
+- **A draining station can look better as it empties.** The trend switches off below four bikes or
+  docks, so the projection jumps up. Seeded station 3039 goes from 4 bikes, projected 0 (high) at
+  08:45 to 3 bikes, projected 3 (medium) at 08:46. Fixing this is a new candidate and needs new
+  test dates.
+- The CityBikes dates barely test the four-move rule. In 1,332 of the 1,347 tune windows the count
+  had already changed at least four times. The rule's real effect is on December 11.
+- The search covered about 149,000 settings, many of them equivalent, on 1,347 tune windows. The
+  docks gain on those dates was only 0.0052.
+- The held-out set is ten late-October days of count changes. No tune window had more than 11
+  reports, so the full-extrapolation end of the damping rule is constrained only by the seeded
+  incidents, not by real data.
+- December 11 was not used to choose the final candidate. Its published loss did prompt the idea of
+  asking for more moves, so it is weaker evidence than the held-out dates.
+- After the single scoring run, both models were run on the test dates again to check flag outcomes
+  and review the numbers. Nothing was tuned afterwards.
+- These test dates are now used. The next change needs new dates, ideally several days of
+  minute-level captures.
 
 ## Reproduce
 
-Download the two source files once to the ignored `tmp/` directory. Run the evaluator offline. JSON includes aggregate results, a breakdown by Philadelphia origin date, and a `detector_filtered` section. Pass `--detector-filtered` to use the decline-filtered projection in the top-level results as well.
+Download the source file once to the ignored `tmp/` directory. Run the evaluator offline. JSON includes aggregate results, a breakdown by Philadelphia origin date, and a `detector_filtered` section. Pass `--detector-filtered` to use the decline-filtered projection in the top-level results as well.
 
 ```sh
 mkdir -p tmp/forecast-validation
 curl -fL https://data.citybik.es/dumps/by-network/2026/202610-indego-stats.parquet \
   -o tmp/forecast-validation/202610-indego-stats.parquet
-curl -fL https://storage.googleapis.com/bike-sharing-history/stations-v3/philadelphia/indego/2026/Nov.parquet \
-  -o tmp/forecast-validation/2026-Nov.parquet
-shasum -a 256 tmp/forecast-validation/*.parquet
+shasum -a 256 tmp/forecast-validation/202610-indego-stats.parquet
 
-uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --json
-# Tune copy: nothing captured on or after October 22 ET. Then the test dates.
+# Tune copy: nothing captured on or after October 22 ET.
 uv run --directory backend python -c "import duckdb; duckdb.sql(\"COPY (FROM '../tmp/forecast-validation/202610-indego-stats.parquet' WHERE epoch(timestamp) < 1792641600) TO '../tmp/forecast-validation/tune.parquet'\")"
 uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/tune.parquet --json
+# Held-out dates.
 uv run --directory backend python scripts/eval_forecast.py --citybikes ../tmp/forecast-validation/202610-indego-stats.parquet --min-as-of 1792641600 --json
-uv run --directory backend python scripts/eval_forecast.py --archive ../tmp/forecast-validation/2026-Nov.parquet --json
+# December 11, then the seeded demo.
 uv run --directory backend python scripts/eval_forecast.py --fixture ../fixtures/observed-phl-2026-12-11-pm --json
 uv run --directory backend python scripts/eval_forecast.py --json
-# Same inputs with the detector decline gate as the top-level report:
-uv run --directory backend python scripts/eval_forecast.py --fixture ../fixtures/observed-phl-2026-12-11-pm --detector-filtered --json
 ```
 
-The evaluated files have these SHA-256 hashes.
+For the previous model's numbers, run the same commands with `backend/app/forecast.py` from commit `e3ce182`.
 
-- CityBikes October: `98f456e32df2868a818533dda41cb292b70034f03063419c554648e359222898`
-- Bike Sharing History November: `cb6a1c96c91e6d3bab3d2d05a6b08557f1b11bbd6c2b3cb60a36c77562da5723`
+The CityBikes file's SHA-256 is `98f456e32df2868a818533dda41cb292b70034f03063419c554648e359222898`.
 
 The evaluator uses rows available at origin time and keeps the first received copy of each station report. Truth is a later station report measured within 60 seconds of the 15-minute target and available by the end of that interval. The closest report wins, with ties going to the earlier measurement. Closed rental or return service excludes the corresponding station series. The model uses the existing history window and thresholds, and falls back to origin bikes plus docks to clamp projections when capacity is unavailable.
 

@@ -1,9 +1,9 @@
 """Deterministic 15-minute Indego station-series forecasts.
 
 The projection is anchored on the latest reported count and uses an OLS trend only when the
-window shows a strong, consistent directional move spanning most of the lookback. Otherwise it
-falls back to persistence, which is the lower-error baseline on real station noise. No wall
-clock is consulted: every value derives from the supplied `(reported, value)` points and `as_of`.
+window shows several moves in one direction. Otherwise it falls back to persistence, which is the
+lower-error baseline on real station noise. No wall clock is consulted: every value derives from the
+supplied `(reported, value)` points and `as_of`.
 """
 
 import itertools
@@ -15,12 +15,13 @@ from app.config import DETECTION_CONFIG, DetectionConfig
 
 SeriesKind = Literal["bikes", "docks"]
 
-# A trend is confirmed only by a one-directional series of moves covering most of the lookback
-# (or every interval). Damping grows with report density up to full extrapolation.
-_TREND_SPAN_FRACTION = 0.8
-_TREND_CONSISTENCY = 1.0
-_MIN_TREND_MOVES = 2
-_DAMPING_FLOOR = 0.15
+# A trend is confirmed only by several moves that all point the same way, and only while enough
+# bikes or docks remain: declines from a near-empty station tended to reverse on the tune dates.
+# Damping grows with report density up to full extrapolation. Tuning, limits and test dates are in
+# docs/indego-forecast-validation.md.
+_MIN_TREND_MOVES = 4
+_MIN_TREND_VALUE = 4
+_DAMPING_FLOOR = 0.2
 _DAMPING_REPORTS_SCALE = 10.0
 
 
@@ -40,21 +41,13 @@ class StationForecast:
 
 
 def _damping(window: Sequence[tuple[int, int]], config: DetectionConfig) -> float:
-    """Confidence-scaled trend weight: zero unless the move is consistent over the window."""
+    """Confidence-scaled trend weight: zero unless every move over the window agrees."""
     first_value, last_value = window[0][1], window[-1][1]
     delta = last_value - first_value
-    if abs(delta) < config.indego_min_delta:
+    if abs(delta) < config.indego_min_delta or last_value < _MIN_TREND_VALUE:
         return 0.0
-    span = window[-1][0] - window[0][0]
     moves = [b[1] - a[1] for a, b in itertools.pairwise(window) if b[1] != a[1]]
-    if len(moves) < _MIN_TREND_MOVES:
-        return 0.0
-    dense = len(moves) == len(window) - 1
-    if span < _TREND_SPAN_FRACTION * config.indego_window_s and not dense:
-        return 0.0
-    direction = 1 if delta > 0 else -1
-    consistent = sum(1 for move in moves if move * direction > 0) / len(moves)
-    if consistent < _TREND_CONSISTENCY:
+    if len(moves) < _MIN_TREND_MOVES or any(move * delta < 0 for move in moves):
         return 0.0
     return min(
         1.0,

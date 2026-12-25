@@ -30,10 +30,10 @@ Both warmup gates were ready on all 30 selectable frames. The detector marked al
 | Late block starts | 222 | 29 |
 | Bunching | 134 | 9 |
 | Stalled vehicles | 92 | 14 |
-| Projected dock overflow | 90 | 13 |
+| Projected dock overflow | 38 | 7 |
 | Arrival prediction with GPS missing | 43 | 9 |
-| Projected dock starvation | 35 | 9 |
-| Coincident transit and dock pressure | 16 | 6 |
+| Projected dock starvation | 11 | 3 |
+| Coincident transit and dock pressure | 6 | 2 |
 
 Evidence can persist across frames. Cancellations come from SEPTA trip updates. The other flags come from the detector, and field confirmation is outside this capture. Coincident pressure records an association. This Friday evening window covers one date. Weekday peak coverage requires a separate recording.
 
