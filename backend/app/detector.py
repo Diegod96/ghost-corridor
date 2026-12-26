@@ -932,7 +932,8 @@ class _Detector:
         seen: set[tuple[str, int]] = set()
         for station_id, last_reported, bikes, docks, renting, returning in self.q(
             "SELECT station_id, last_reported, num_bikes_available, num_docks_available, "
-            "is_renting, is_returning FROM station_status WHERE received_at <= ? "
+            "is_installed AND is_renting, is_installed AND is_returning "
+            "FROM station_status WHERE received_at <= ? "
             "AND last_reported >= ? AND last_reported <= ? "
             "ORDER BY station_id, last_reported, received_at",
             [as_of, as_of - cfg.indego_window_s, as_of],
