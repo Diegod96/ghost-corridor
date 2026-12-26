@@ -44,7 +44,7 @@ export class ApiError extends Error {
   }
 }
 
-/** The requested recording (manifest or static payload) no longer exists. */
+/** The requested recording manifest is unavailable. */
 export class StaleRecordingError extends ApiError {
   readonly recordingId: string;
 
@@ -181,8 +181,12 @@ const enc = encodeURIComponent;
 // Endpoints
 // ---------------------------------------------------------------------------
 
-export function fetchRecordingsIndex(signal?: AbortSignal): Promise<RecordingsIndex> {
-  return fetchJson<RecordingsIndex>(IS_STATIC_DEMO ? "/demo/index.json" : "/api/recordings", { signal });
+export async function fetchRecordingsIndex(signal?: AbortSignal): Promise<RecordingsIndex> {
+  const index = await fetchJson<RecordingsIndex>(IS_STATIC_DEMO ? "/demo/index.json" : "/api/recordings", { signal });
+  if (!index?.default_recording_id || !Array.isArray(index.recordings)) {
+    throw new ApiError(200, "invalid_index", "No default recording is available");
+  }
+  return index;
 }
 
 /**
@@ -192,7 +196,13 @@ export function fetchRecordingsIndex(signal?: AbortSignal): Promise<RecordingsIn
 export async function fetchRecordingManifest(recordingId: string, signal?: AbortSignal): Promise<RecordingManifest> {
   const url = IS_STATIC_DEMO ? `/demo/${enc(recordingId)}/manifest.json` : `/api/replay/${enc(recordingId)}/manifest`;
   try {
-    return await fetchJson<RecordingManifest>(url, { signal });
+    const manifest = await fetchJson<RecordingManifest>(url, { signal });
+    if (manifest?.recording_id !== recordingId || !Array.isArray(manifest.ticks) ||
+        manifest.ticks.some((tick) => !Number.isSafeInteger(tick?.tick_closed_at) ||
+          tick.tick_closed_at <= 0 || tick.tick_closed_at > 9_999_999_999 || !tick.frame_id)) {
+      throw new ApiError(200, "invalid_manifest", "Invalid recording manifest");
+    }
+    return manifest;
   } catch (err) {
     if (isNotFound(err) && (err.status === 404 || IS_STATIC_DEMO)) {
       throw new StaleRecordingError(recordingId, err.status === 404 ? err.message : undefined);
@@ -217,14 +227,12 @@ export async function fetchStaticPayload(opts?: {
     url = recordingId ? `/api/replay/${enc(recordingId)}/static` : "/api/static";
   }
 
-  try {
-    return await fetchJson<StaticPayload>(url, { signal: opts?.signal });
-  } catch (err) {
-    if (recordingId && isNotFound(err) && (err.status === 404 || IS_STATIC_DEMO)) {
-      throw new StaleRecordingError(recordingId, `Static geometry for recording "${recordingId}" is no longer available`);
-    }
-    throw err;
+  const payload = await fetchJson<StaticPayload>(url, { signal: opts?.signal });
+  if (!Array.isArray(payload?.corridors) || !Array.isArray(payload.stations) || !Array.isArray(payload.stops) ||
+      payload.corridors.some((c) => !c?.corridor_id || !Array.isArray(c.route_ids) || !Array.isArray(c.coordinates))) {
+    throw new ApiError(200, "invalid_geometry", "Invalid corridor geometry");
   }
+  return payload;
 }
 
 export async function fetchLiveStaticPayload(opts: {
@@ -241,10 +249,11 @@ export async function fetchLiveStaticPayload(opts: {
   return { payload: await readJson<StaticPayload>(res), etag: res.headers.get("ETag") };
 }
 
-export function fetchReplayFrame(opts: {
+export async function fetchReplayFrame(opts: {
   recordingId: string;
   asOf: number;
   frameUrl?: string | null;
+  frameId?: string;
   signal?: AbortSignal;
 }): Promise<CorridorFrame> {
   const url =
@@ -252,7 +261,13 @@ export function fetchReplayFrame(opts: {
     (IS_STATIC_DEMO
       ? `/demo/${enc(opts.recordingId)}/frames/${opts.asOf}.json`
       : `/api/replay/${enc(opts.recordingId)}/state?asOf=${enc(String(opts.asOf))}`);
-  return fetchJson<CorridorFrame>(url, { signal: opts.signal });
+  const frame = await fetchJson<CorridorFrame>(url, { signal: opts.signal });
+  if (frame?.recording_id !== opts.recordingId || frame.as_of !== opts.asOf || !frame.frame_id ||
+      (opts.frameId && frame.frame_id !== opts.frameId) ||
+      !Array.isArray(frame.evidence ?? []) || !Array.isArray(frame.service_alerts ?? [])) {
+    throw new ApiError(200, "invalid_frame", "The response does not match this replay frame");
+  }
+  return frame;
 }
 
 export type LiveStateResult =

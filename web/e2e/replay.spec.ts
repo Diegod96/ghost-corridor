@@ -88,7 +88,7 @@ test("a missing replay tick offers a jump to the first selectable frame", async 
   const missing = first + 1;
   await page.goto(replayAt(missing));
 
-  const jumpToFirst = page.getByRole("button", { name: /Jump to first selectable tick/ });
+  const jumpToFirst = page.getByRole("button", { name: /Go to first frame/ });
   const warning = page.getByRole("alert").filter({ has: jumpToFirst });
   await expect(warning).toContainText(`asOf=${missing}`);
   await jumpToFirst.click();
@@ -197,6 +197,16 @@ test("the recording picker resets playback, selection and brief without losing b
   const feed = page.getByRole("region", { name: "Incident feed" });
   await expect(feed.getByRole("button", { name: /Canceled trip/ }).first()).toBeVisible();
   await expect(feed.getByRole("button", { name: /Suspected ghost/ })).toHaveCount(0);
+  await expect(page).toHaveURL(/kind=canceled/);
+  await page.reload();
+  await expect(type).toHaveValue("canceled");
+  await expectCopiedLink(page, page.url());
+  await page.goBack();
+  await expectFrameAt(page, first.tick_closed_at);
+  await expect(type).toHaveValue("");
+  await page.goForward();
+  await expect(type).toHaveValue("canceled");
+  await page.goBack();
   await page.goBack();
   await expectFrameAt(page, marketGhost.asOf);
   await expect(type).toHaveValue("");
@@ -268,4 +278,98 @@ test("keyboard users can bypass the map and a long feed to reach the brief", asy
   await page.keyboard.press("Tab");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("group", { name: "Cited evidence" })).toBeVisible();
+});
+
+test("slow playback shares only the displayed evidence and a manual seek wins", async ({ page }) => {
+  const { asOf, corridor, selected } = marketGhost;
+  const ticks = await selectableTicks();
+  const index = ticks.findIndex((t) => t.tick_closed_at === asOf);
+  const next = ticks[index + 1].tick_closed_at;
+  const later = ticks[index + 2].tick_closed_at;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/frames/${next}.json`, async (route) => {
+    await gate;
+    await route.continue();
+  });
+  await freezeClock(page);
+  await page.goto(replayAt(asOf, corridor, selected));
+  await expectFrameAt(page, asOf);
+  const original = page.url();
+  await page.getByRole("button", { name: "Play replay" }).click();
+  await page.clock.fastForward(1500);
+  await expect(page.locator(".replay-scrubber")).toHaveAttribute("aria-busy", "true");
+  await page.clock.fastForward(3000);
+  await expect(page).toHaveURL(new RegExp(`asOf=${next}`));
+  await expect(page.locator(".replay-readout strong")).toHaveText("08:42 ET");
+  await expectCopiedLink(page, original);
+  const slider = page.getByRole("slider");
+  await slider.press("ArrowRight");
+  await expectFrameAt(page, later);
+  release();
+  await expect(slider).toBeFocused();
+  await page.clock.fastForward(3000);
+  await expectFrameAt(page, later);
+  await expect(page.getByRole("button", { name: "Play replay" })).toBeVisible();
+});
+
+test("first frame and geometry failures recover independently at the same URL", async ({ page }) => {
+  const first = (await selectableTicks())[0].tick_closed_at;
+  await page.route("**/static.json", (route) => route.fulfill({ status: 404 }), { times: 1 });
+  await page.route(`**/frames/${first}.json`, (route) => route.fulfill({ status: 404 }), { times: 1 });
+  await page.goto(replayAt(first));
+  await expect(page.getByRole("button", { name: /Go to next frame/ })).toBeVisible();
+  await expect(page.locator(".replay-scrubber")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator(".replay-readout")).toHaveText(/Unavailable/);
+  await expect(page.getByText("Frame unavailable.")).toBeVisible();
+  await expect(page.getByText("Stale Recording Link")).toHaveCount(0);
+  await page.getByRole("button", { name: "Retry frame" }).click();
+  await expectFrameAt(page, first);
+  await page.getByRole("button", { name: "Retry map" }).click();
+  await expect(page.locator('[data-error-kind="static"]')).toHaveCount(0);
+});
+
+test("an invalid timestamp or filter cannot break a pinned recording", async ({ page }) => {
+  const first = (await selectableTicks())[0].tick_closed_at;
+  for (const bad of [9999999999999, first * 1000]) {
+    await page.goto(`${replayAt(bad)}&kind=bogus&corridor=bogus`);
+    await expectFrameAt(page, first);
+    await expect(page.getByText(/Invalid replay time/)).toBeVisible();
+    await expect(page.getByText(/Unknown corridor/)).toBeVisible();
+    await expect(page.locator("#incident-filter")).toHaveValue("");
+    await expectCopiedLink(page, new URL(replayAt(first), page.url()).href);
+  }
+});
+
+test("a failed last frame stops playback, clears busy and can be retried", async ({ page }) => {
+  const ticks = await selectableTicks();
+  const final = ticks.at(-1)!.tick_closed_at;
+  await page.route(`**/frames/${final}.json`, (route) => route.fulfill({ status: 500 }), { times: 1 });
+  await freezeClock(page);
+  await page.goto(replayAt(ticks.at(-2)!.tick_closed_at));
+  await expectFrameAt(page, ticks.at(-2)!.tick_closed_at);
+  await page.getByRole("button", { name: "Play replay" }).click();
+  await page.clock.fastForward(1500);
+  await expect(page.locator('[data-error-kind="frame"]')).toBeVisible();
+  await expect(page.locator(".replay-scrubber")).toHaveAttribute("aria-busy", "false");
+  await expect(page.getByRole("button", { name: "Play replay" })).toBeDisabled();
+  await page.getByRole("button", { name: "Retry frame" }).click();
+  await expectFrameAt(page, final);
+});
+
+test("a malformed singleton can be retried without a dead jump or shortcut", async ({ page }) => {
+  const manifest = await readDemo<RecordingManifest>(`${recording}/manifest.json`);
+  const tick = (await selectableTicks())[0];
+  await page.route("**/manifest.json", (route) => route.fulfill({ json: { ...manifest, ticks: [tick] } }));
+  await page.route(`**/frames/${tick.tick_closed_at}.json`, (route) =>
+    route.fulfill({ json: { recording_id: recording, frame_id: tick.frame_id, as_of: tick.tick_closed_at + 60 } }),
+    { times: 1 });
+  await page.goto(replayAt(tick.tick_closed_at));
+  const retry = page.getByRole("button", { name: "Retry frame" });
+  await expect(retry).toBeVisible();
+  await expect(page.getByRole("button", { name: /Go to (first|next) frame/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Skip to replay position" })).toHaveCount(0);
+  await expect(page.getByRole("slider")).toBeDisabled();
+  await retry.click();
+  await expectFrameAt(page, tick.tick_closed_at);
 });

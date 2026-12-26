@@ -867,6 +867,24 @@ def test_stalled_excludes_vehicles_at_a_trip_terminal():
     assert _ids(frame, "late") == {"STALL_TERM"}  # within 150 m of its first stop
 
 
+@pytest.mark.parametrize("age", [300, 301, 420])
+@pytest.mark.parametrize("kind", ["dock_starvation", "dock_overflow"])
+def test_indego_station_freshness_with_healthy_neighbor(age: int, kind: EvidenceKind):
+    w = _World()
+    latest = w.t(8)
+    as_of = latest + age
+    for station, end in (("ST_A", latest), ("ST_B", as_of)):
+        for i in range(5):
+            t = end - 60 * (4 - i)
+            bikes = 5 - i if kind == "dock_starvation" else 15 + i
+            w.tick(t, septa=False, stations=[(station, t, bikes, 20 - bikes)])
+
+    frame = w.frame(as_of)
+    assert frame.feed_health["station_status"].status == "healthy"
+    expected = {"ST_A", "ST_B"} if age == 300 else {"ST_B"}
+    assert _ids(frame, kind, "station_id") == expected
+
+
 @pytest.mark.parametrize("minute", [2, 4], ids=["history", "latest"])
 @pytest.mark.parametrize(
     ("disabled", "starvation", "overflow"),

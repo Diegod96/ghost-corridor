@@ -81,13 +81,10 @@ function isDegraded(feed: FeedHealthStatus | undefined): boolean {
   return feed.status === "degraded" || (feed.status !== "unknown" && feed.ok === false);
 }
 
-function feedTimestamp(feed: FeedHealthStatus | undefined): number | null {
-  if (!feed) return null;
-  return feed.last_header_ts ?? feed.last_completed_at ?? null;
-}
-
-function formatFeedTime(ts: number | null): string {
-  return ts === null ? "unknown time" : formatEtWithZone(ts);
+function feedUpdate(name: string, feed: FeedHealthStatus): string {
+  return feed.last_header_ts == null
+    ? `${name} data time unknown.`
+    : `${name} last updated ${formatEtWithZone(feed.last_header_ts)}.`;
 }
 
 export function buildDegradationAlerts(
@@ -97,20 +94,21 @@ export function buildDegradationAlerts(
   const alerts: DegradationAlert[] = [];
   const feeds: Record<string, FeedHealthStatus> = frame?.feed_health ?? health?.feeds ?? {};
 
-  const degradedSepta = SEPTA_FEEDS.map((key) => feeds[key]).filter(isDegraded);
+  const degradedSepta = SEPTA_FEEDS.filter((key) => isDegraded(feeds[key]));
   const septaHealthy = SEPTA_FEEDS.every((key) => feeds[key]?.status === "healthy");
   const indego = feeds[INDEGO_FEED];
   const indegoDegraded = isDegraded(indego);
   const indegoHealthy = indego?.status === "healthy";
 
   if (degradedSepta.length > 0) {
-    const timestamps = degradedSepta.map(feedTimestamp).filter((ts): ts is number => ts !== null);
-    const latest = timestamps.length > 0 ? Math.max(...timestamps) : null;
+    const updates = degradedSepta.map((key) =>
+      feedUpdate(key === "vehicles" ? "SEPTA positions" : "SEPTA trip updates", feeds[key]),
+    );
     alerts.push({
       id: "septa-degraded",
       severity: "warning",
       text:
-        `SEPTA positions last updated ${formatFeedTime(latest)}. Ghost detection paused.` +
+        `${updates.join(" ")} Ghost detection paused.` +
         (indegoHealthy ? " Indego current." : ""),
     });
   }
@@ -120,7 +118,7 @@ export function buildDegradationAlerts(
       id: "indego-degraded",
       severity: "warning",
       text:
-        `Indego station feed last updated ${formatFeedTime(feedTimestamp(indego))}. Dock forecasts paused.` +
+        `${feedUpdate("Indego station feed", indego)} Dock forecasts paused.` +
         (septaHealthy ? " SEPTA current." : ""),
     });
   }

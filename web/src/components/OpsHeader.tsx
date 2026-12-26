@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { fetchRecordingsIndex, type RecordingManifest, type RecordingSummary, type CorridorFrame, type HealthResponse } from "../api/client";
 import { Icon } from "./Icon";
 import { buildDegradationAlerts, buildLiveUpdateAlert, formatEtWithZone, formatEtDate } from "../lib/time";
@@ -34,7 +34,7 @@ function copyWithExecCommand(text: string): boolean {
   return copied;
 }
 
-async function copyText(text: string): Promise<boolean> {
+async function copyText(text: string, current: () => boolean): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
     try {
       await navigator.clipboard.writeText(text);
@@ -43,7 +43,7 @@ async function copyText(text: string): Promise<boolean> {
       // Clipboard API can reject (permissions, insecure context); fall through.
     }
   }
-  return copyWithExecCommand(text);
+  return current() && copyWithExecCommand(text);
 }
 
 export function OpsHeader({
@@ -62,24 +62,33 @@ export function OpsHeader({
   const [copied, setCopied] = useState(false);
   const resetTimer = useRef<number | null>(null);
 
-  useEffect(
-    () => () => {
+  const copyAttempt = useRef(0);
+  useLayoutEffect(() => {
+    setManualCopy(false);
+    setCopied(false);
+    return () => {
+      copyAttempt.current++;
       if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
-    },
-    [],
-  );
+    };
+  }, [shareUrl]);
 
   const alerts = useMemo(() => {
     const liveAlert = mode === "live" ? buildLiveUpdateAlert(frame, health, liveHealthUnavailable) : null;
-    return liveAlert ? [liveAlert] : buildDegradationAlerts(frame, mode === "live" ? health : null);
+    const degradation = buildDegradationAlerts(frame, mode === "live" ? health : null);
+    return liveAlert ? [liveAlert, ...degradation] : degradation;
   }, [mode, frame, health, liveHealthUnavailable]);
 
   const handleCopy = async () => {
-    const ok = await copyText(shareUrl);
+    const attempt = ++copyAttempt.current;
+    const current = () => attempt === copyAttempt.current;
+    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+    setCopied(false);
+    setManualCopy(false);
+    const ok = await copyText(shareUrl, current);
+    if (!current()) return;
     setManualCopy(!ok);
     if (!ok) return;
     setCopied(true);
-    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
     resetTimer.current = window.setTimeout(() => setCopied(false), 2000);
   };
 
@@ -107,10 +116,11 @@ export function OpsHeader({
           </div>
         )}
         <div className="ops-share">
-          <button onClick={() => void handleCopy()} aria-live="polite" aria-label={copied ? "Copied!" : "Copy link"}>
+          <button onClick={() => void handleCopy()} aria-label={copied ? "Copied!" : "Copy link"}>
             <Icon name={copied ? "check" : "link"} />
             <span>{copied ? "Copied!" : "Copy link"}</span>
           </button>
+          <span className="sr-only" role="status">{copied ? "Link copied" : ""}</span>
           {manualCopy && (
             <input autoFocus readOnly aria-label="Shareable link" value={shareUrl}
               onFocus={(event) => event.currentTarget.select()} onBlur={() => setManualCopy(false)} />

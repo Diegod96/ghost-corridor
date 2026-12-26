@@ -22,8 +22,19 @@ from app.db import (
 from app.detector import compute_frame
 from app.feeds import FeedFetchOutcome, decode_service_alerts
 from app.main import create_app
-from app.schemas import CorridorFrame, FeedName, RecordingManifest, ServiceAlertsPayload
-from app.service_alerts import active_alerts_payload, alerts_for_frame
+from app.schemas import (
+    CorridorFrame,
+    FeedHealthStatus,
+    FeedName,
+    RecordingManifest,
+    ServiceAlertsPayload,
+)
+from app.service_alerts import (
+    active_alerts_payload,
+    alert_feed_health,
+    alerts_for_frame,
+    next_alert_feed,
+)
 from app.tick import FeedFetcher, run_tick
 
 REPO_FIXTURES = Path(__file__).resolve().parents[2] / "fixtures"
@@ -317,6 +328,69 @@ def test_service_alerts_settings_default_and_env(monkeypatch: pytest.MonkeyPatch
 
 
 # --- tick persistence and resilience --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("completed", "header", "expected"),
+    [
+        (99, None, []),
+        (100, None, [(100, 200)]),
+        (150, None, [(100, 200)]),
+        (200, None, []),
+        (300, None, []),
+        (400, None, [(400, 500)]),
+        (500, None, []),
+        (400, 300, []),  # A real header takes precedence over completion.
+    ],
+)
+def test_alert_periods_at_poll_completion(
+    completed: int, header: int | None, expected: list[tuple[int, int]]
+):
+    feed = rt.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    if header is not None:
+        feed.header.timestamp = header
+    alert = feed.entity.add(id="detour").alert
+    alert.informed_entity.add().route_id = "21"
+    alert.active_period.add(start=100, end=200)
+    alert.active_period.add(start=400, end=500)
+    feed.entity.add(id="ongoing").alert.informed_entity.add().route_id = "21"
+    clock = Clock(completed + 1)
+
+    async def fetch() -> FeedFetchOutcome:
+        return FeedFetchOutcome(
+            "service_alerts", completed - 1, completed, 200, True, None, feed.SerializeToString()
+        )
+
+    async def outage() -> FeedFetchOutcome:
+        return FeedFetchOutcome("service_alerts", 299, 300, 503, False, "http_503", None)
+
+    async def scenario(db: DatabaseWorker) -> None:
+        tick = await run_tick(db, fetchers=_fetchers(clock, alerts=fetch), clock=clock)
+        poll = tick.polls[-1]
+        assert poll.ok and poll.header_ts == header
+        if header is None:
+            health = alert_feed_health(next_alert_feed(FeedHealthStatus(), tick.polls), clock.t, 300)
+            assert health.status == "degraded" and health.age_s is None
+        assert poll.entity_count == 1 + len(expected)
+
+        def snapshot(con: Any, t: int) -> list[tuple[int | None, int | None]]:
+            live = active_alerts_payload(con, t)
+            assert live.as_of == completed
+            assert alerts_for_frame(con, t) == live.alerts
+            assert any(a.alert_id == "ongoing" for a in live.alerts)
+            return [(a.starts_at, a.ends_at) for a in live.alerts if a.alert_id == "detour"]
+
+        assert await db.run(lambda con: snapshot(con, completed)) == expected
+        if completed == 150:
+            clock.t = 300
+            failed = await run_tick(db, fetchers=_fetchers(clock, alerts=outage), clock=clock)
+            assert not failed.polls[-1].ok
+            assert await db.run(lambda con: snapshot(con, 300)) == []
+            assert await db.run(lambda con: snapshot(con, 150)) == expected
+
+    with DatabaseWorker() as db:
+        asyncio.run(scenario(db))
 
 
 def test_run_tick_persists_service_alerts_and_groups_snapshot():

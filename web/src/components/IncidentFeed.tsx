@@ -1,11 +1,14 @@
 import { useEffect, useRef, type RefObject } from "react";
-import type { CorridorFrame, EvidenceKind, EvidenceRecord } from "../api/client";
+import type { CorridorFrame, EvidenceKind, EvidenceRecord, StaticPayload } from "../api/client";
 import { EVIDENCE_KIND_META } from "../lib/time";
+import { resolveEvidenceCoords } from "../map/bareStyle";
 import { corridorColor } from "../map/colors";
 import { Icon } from "./Icon";
 
 interface IncidentFeedProps {
   frame: CorridorFrame | null;
+  frameUnavailable?: boolean;
+  staticPayload?: StaticPayload | null;
   activeCorridor: string | null;
   selectedId: string | null;
   corridorNames: Record<string, string>;
@@ -32,14 +35,14 @@ function IncidentDetails({ ev }: { ev: EvidenceRecord }) {
 }
 
 export function IncidentFeed({
-  frame, activeCorridor, selectedId, corridorNames, onSelectEvidence, onSelectCorridor, kind, onKindChange, pendingCitation, hidden,
+  frame, frameUnavailable, staticPayload = null, activeCorridor, selectedId, corridorNames, onSelectEvidence, onSelectCorridor, kind, onKindChange, pendingCitation, hidden,
 }: IncidentFeedProps) {
   const list = useRef<HTMLUListElement>(null);
   const selection = useRef<HTMLButtonElement>(null);
   const scoped = (frame?.evidence ?? []).filter((ev) => !activeCorridor || ev.corridor_id === activeCorridor);
   const incidents = kind ? scoped.filter((ev) => ev.kind === kind) : scoped;
   const selected = incidents.find((ev) => ev.evidence_id === selectedId);
-  const unmapped = incidents.filter((ev) => ev.corridor_id === "citywide" && ev.lat == null && !ev.stop_id).length;
+  const unmapped = new Set(incidents.filter((ev) => !resolveEvidenceCoords(ev, staticPayload)));
 
   useEffect(() => {
     if (hidden) return;
@@ -57,7 +60,8 @@ export function IncidentFeed({
       <header className="incident-feed-header">
         <div>
           <h2>Incidents {frame && <span>{incidents.length}</span>}</h2>
-          {unmapped > 0 && <small>{unmapped} without a map location</small>}
+          {kind && <small>Type filter applies to this list only</small>}
+          {unmapped.size > 0 && <small>{unmapped.size} without a map location</small>}
         </div>
         <label className="kind-filter" data-filtered={!!kind}>
           <Icon name="filter" size={16} />
@@ -83,7 +87,7 @@ export function IncidentFeed({
       )}
       {!incidents.length ? (
         <p className="incident-empty" role="status">
-          {!frame ? "Awaiting frame…" : kind ? "No incidents match this filter." : "No active incidents in this view."}
+          {!frame ? (frameUnavailable ? "Frame unavailable." : "Awaiting frame…") : kind ? "No incidents match this filter." : "No active incidents in this view."}
         </p>
       ) : (
         <ul className="incident-list" ref={list}>
@@ -105,7 +109,7 @@ export function IncidentFeed({
                     <span className="incident-corridor">
                       <i style={{ background: corridorColor(ev.corridor_id) }} />
                       {corridorNames[ev.corridor_id] ?? (ev.corridor_id === "citywide" ? "Citywide" : ev.corridor_id)}
-                      {ev.corridor_id === "citywide" && ev.lat == null && !ev.stop_id && " · No map location"}
+                      {unmapped.has(ev) && " · No map location"}
                     </span>
                     {isSelected && <IncidentDetails ev={ev} />}
                   </span>

@@ -18,11 +18,9 @@ import {
   type AppMode,
   type CorridorFrame,
   type HealthResponse,
-  type EvidenceKind,
   type ManifestTick,
   type RecordingManifest,
   type RecordingSummary,
-  type ServiceAlertsPayload,
   type ShiftBrief,
   type StaticPayload,
 } from "./api/client";
@@ -31,6 +29,7 @@ import { IncidentFeed } from "./components/IncidentFeed";
 import { OpsHeader } from "./components/OpsHeader";
 import { ReplayScrubber } from "./components/ReplayScrubber";
 import { ServiceAlertsPanel } from "./components/ServiceAlertsPanel";
+import { liveAlertView, receiveAlerts, type AlertSnapshot } from "./lib/liveAlerts";
 import { formatEtWithZone } from "./lib/time";
 import type { CorridorMapProps } from "./map/CorridorMap";
 import type { AppSearch } from "./router";
@@ -38,9 +37,14 @@ import type { AppSearch } from "./router";
 const route = getRouteApi("/");
 
 const LIVE_POLL_MS = 15_000;
-const LIVE_REQUEST_TIMEOUT_MS = 10_000;
+const REQUEST_TIMEOUT_MS = 10_000;
 const PLAYBACK_STEP_MS = 1_500;
 const FALLBACK_CORRIDOR = "market-chestnut";
+
+// A stalled file must eventually expose the same retry path as an HTTP failure.
+function requestSignal(ctrl: AbortController) {
+  return AbortSignal.any([ctrl.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+}
 
 type LoadError = { kind: "stale-recording"; recordingId: string; message: string } | { kind: "error"; message: string };
 type FrameError = { kind: "not-found"; asOf: number; message: string } | { kind: "error"; message: string };
@@ -109,19 +113,21 @@ export function App() {
 
   // --- Data state ----------------------------------------------------------
   const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
-  const [kind, setKind] = useState<EvidenceKind | "">("");
   const pendingCitation = useRef<string | null>(null);
   const [manifest, setManifest] = useState<RecordingManifest | null>(null);
   const [manifestError, setManifestError] = useState<LoadError | null>(null);
   const [manifestReload, setManifestReload] = useState(0);
   const [geometry, setGeometry] = useState<{ scope: string; payload: StaticPayload } | null>(null);
   const [staticError, setStaticError] = useState<LoadError | null>(null);
-  const [frame, setFrame] = useState<CorridorFrame | null>(null);
+  const [loadedFrame, setFrame] = useState<CorridorFrame | null>(null);
+  const [frameReload, setFrameReload] = useState(0);
+  const [geometryReload, setGeometryReload] = useState(0);
   const [frameLoading, setFrameLoading] = useState(false);
   const [frameError, setFrameError] = useState<FrameError | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [liveHealthUnavailable, setLiveHealthUnavailable] = useState(false);
-  const [liveAlerts, setLiveAlerts] = useState<ServiceAlertsPayload | null>(null);
+  const [liveAlerts, setLiveAlerts] = useState<AlertSnapshot | null>(null);
+  const [, refreshAlertClock] = useState(0);
   const [liveError, setLiveError] = useState<LiveError | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
 
@@ -152,7 +158,7 @@ export function App() {
 
   // --- Derived replay state ------------------------------------------------
   const selectableTicks = useMemo(() => selectableTicksOf(manifest), [manifest]);
-  const firstSelectableAsOf = selectableTicks[0]?.tick_closed_at ?? manifest?.first_selectable_as_of ?? null;
+  const firstSelectableAsOf = selectableTicks[0]?.tick_closed_at ?? null;
   const lastSelectableAsOf = selectableTicks[selectableTicks.length - 1]?.tick_closed_at ?? null;
   const activeAsOf: number | null = isReplay && manifest ? (search.asOf ?? firstSelectableAsOf) : null;
   const matchedTick = useMemo(
@@ -160,6 +166,12 @@ export function App() {
     [manifest, activeAsOf],
   );
   const recordingId = manifest?.recording_id ?? null;
+  const frame = loadedFrame?.recording_id === (isReplay ? recordingId : "live") &&
+    (!isReplay || !search.recording || search.recording === recordingId) ? loadedFrame : null;
+  const selectedEvidence = search.selected ? frame?.evidence?.find((ev) => ev.evidence_id === search.selected) : undefined;
+  const kind = selectedEvidence && selectedEvidence.kind !== search.kind ? "" : search.kind ?? "";
+  const pending = isReplay && !frameError && activeAsOf !== null && (frameLoading || frame?.as_of !== activeAsOf);
+  const recoveryTick = selectableTicks.find((tick) => tick.tick_closed_at !== activeAsOf);
   const staticUrl = manifest?.static_url ?? null;
   const frameUrl = matchedTick?.frame_url ?? null;
 
@@ -200,7 +212,6 @@ export function App() {
     setManifest(null);
     setStaticError(null);
     setIsPlaying(false);
-    setKind("");
     if (requested) clearBrief();
     setManifestError(null);
     setFrame(null);
@@ -211,12 +222,12 @@ export function App() {
       try {
         let id = requested;
         if (!id) {
-          const index = await fetchRecordingsIndex(ctrl.signal);
+          const index = await fetchRecordingsIndex(requestSignal(ctrl));
           if (ctrl.signal.aborted) return;
           setRecordings(index.recordings);
           id = index.default_recording_id;
         }
-        const loaded = await fetchRecordingManifest(id, ctrl.signal);
+        const loaded = await fetchRecordingManifest(id, requestSignal(ctrl));
         if (!ctrl.signal.aborted) setManifest(loaded);
       } catch (err) {
         if (isAbortError(err) || ctrl.signal.aborted) return;
@@ -232,7 +243,7 @@ export function App() {
     if (!isReplay || !geometryScope || !recordingId) return;
     const ctrl = new AbortController();
     setStaticError(null);
-    fetchStaticPayload({ staticUrl, recordingId, signal: ctrl.signal })
+    fetchStaticPayload({ staticUrl, recordingId, signal: requestSignal(ctrl) })
       .then((payload) => {
         if (!ctrl.signal.aborted) setGeometry({ scope: geometryScope, payload });
       })
@@ -241,7 +252,7 @@ export function App() {
         setStaticError(toLoadError(err));
       });
     return () => ctrl.abort();
-  }, [isReplay, geometryScope, recordingId, staticUrl]);
+  }, [isReplay, geometryScope, recordingId, staticUrl, geometryReload]);
 
   // --- Live geometry: revalidate independently of the current frame ---------
   useEffect(() => {
@@ -256,7 +267,7 @@ export function App() {
       if (loading) return;
       loading = true;
       try {
-        const result = await fetchLiveStaticPayload({ etag, signal: ctrl.signal });
+        const result = await fetchLiveStaticPayload({ etag, signal: requestSignal(ctrl) });
         if (ctrl.signal.aborted) return;
         etag = result.etag;
         if (result.payload) {
@@ -282,13 +293,16 @@ export function App() {
   // --- Replay frame: one AbortController per scrub --------------------------
   const frameCtrlRef = useRef<AbortController | null>(null);
   useEffect(() => {
-    if (effectiveMode !== "replay" || !recordingId || activeAsOf === null) return;
+    if (!isReplay || !geometryScope || !recordingId || activeAsOf === null) return;
     frameCtrlRef.current?.abort();
     const ctrl = new AbortController();
     frameCtrlRef.current = ctrl;
     setFrameLoading(true);
+    setFrameError(null);
 
-    fetchReplayFrame({ recordingId, asOf: activeAsOf, frameUrl, signal: ctrl.signal })
+    fetchReplayFrame({
+      recordingId, asOf: activeAsOf, frameUrl, frameId: matchedTick?.frame_id, signal: requestSignal(ctrl),
+    })
       .then((loaded) => {
         if (ctrl.signal.aborted) return;
         setFrame(loaded);
@@ -311,7 +325,7 @@ export function App() {
       ctrl.abort();
       if (frameCtrlRef.current === ctrl) frameCtrlRef.current = null;
     };
-  }, [effectiveMode, recordingId, activeAsOf, frameUrl]);
+  }, [isReplay, geometryScope, recordingId, activeAsOf, frameUrl, matchedTick, frameReload]);
 
   // --- Live: poll /api/state (ETag aware) + /api/health every 15s -----------
   useEffect(() => {
@@ -323,7 +337,7 @@ export function App() {
     const poll = () => {
       if (inflight) return;
       const ctrl = (inflight = new AbortController());
-      const deadline = window.setTimeout(() => ctrl.abort(), LIVE_REQUEST_TIMEOUT_MS);
+      const deadline = window.setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS);
 
       const stateRequest = fetchLiveState({ etag, signal: ctrl.signal })
         .then((result) => {
@@ -345,24 +359,23 @@ export function App() {
 
       const healthRequest = fetchHealth(ctrl.signal)
         .then((h) => {
-          if (disposed || ctrl.signal.aborted) return;
+          if (disposed || ctrl.signal.aborted) return null;
           setHealth(h);
           setLiveHealthUnavailable(false);
+          return h;
         })
         .catch(() => {
           if (!disposed) setLiveHealthUnavailable(true);
+          return null;
         });
 
-      const alertsRequest = fetchServiceAlerts(ctrl.signal)
-        .then((payload) => {
-          if (disposed || ctrl.signal.aborted) return;
-          setLiveAlerts(payload);
-        })
-        .catch(() => {
-          // Alert outages never block live incident updates; keep the last snapshot.
+      const alertsRequest = Promise.all([healthRequest, fetchServiceAlerts(ctrl.signal).catch(() => null)])
+        .then(([server, payload]) => {
+          if (disposed) return;
+          setLiveAlerts((previous) => receiveAlerts(previous, server, payload));
         });
 
-      void Promise.allSettled([stateRequest, healthRequest, alertsRequest]).then(() => {
+      void Promise.allSettled([stateRequest, alertsRequest]).then(() => {
         window.clearTimeout(deadline);
         inflight = null;
       });
@@ -393,11 +406,10 @@ export function App() {
 
   /** Pin the resolved recording/tick into pushed history entries so they stay reproducible. */
   const pinnedReplay = (prev: AppSearch): Partial<AppSearch> =>
-    isReplay ? { recording: recordingId ?? prev.recording, asOf: activeAsOf ?? prev.asOf } : {};
+    isReplay ? { recording: recordingId ?? prev.recording, asOf: frame?.as_of ?? activeAsOf ?? prev.asOf } : {};
 
   const handleCorridorChange = (corridorId: string | null) => {
     setBriefCorridorChoice(null);
-    setKind("");
     setBriefOpen(false);
     void navigate({
       to: "/",
@@ -405,6 +417,7 @@ export function App() {
         ...prev,
         ...pinnedReplay(prev),
         corridor: corridorId ?? undefined,
+        kind: undefined,
         selected: corridorId ? undefined : prev.selected,
       }),
       replace: false,
@@ -418,7 +431,6 @@ export function App() {
     if (evidenceId) {
       setIsPlaying(false);
       setBriefCorridorChoice(null);
-      if (target?.kind !== kind) setKind("");
     }
     const clearCorridor = !!search.corridor && !!target && target.corridor_id !== search.corridor;
     if ((search.selected ?? null) === evidenceId && !jumping && !clearCorridor) return;
@@ -429,6 +441,7 @@ export function App() {
         ...pinnedReplay(prev),
         ...(isReplay && asOfOverride !== undefined ? { asOf: asOfOverride } : {}),
         ...(clearCorridor ? { corridor: undefined } : {}),
+        kind: evidenceId && target?.kind !== kind ? undefined : prev.kind,
         selected: evidenceId ?? undefined,
       }),
       replace: false,
@@ -445,7 +458,6 @@ export function App() {
   const handleModeChange = (next: AppMode) => {
     if (IS_STATIC_DEMO && next === "live") return;
     if (next === effectiveMode) return;
-    setKind("");
     frameCtrlRef.current?.abort();
     clearBrief();
     setIsPlaying(false);
@@ -481,27 +493,20 @@ export function App() {
   };
 
   // --- Playback ------------------------------------------------------------
-  const playbackRef = useRef({ activeAsOf, selectableTicks, handleScrub });
-  playbackRef.current = { activeAsOf, selectableTicks, handleScrub };
+  useEffect(() => {
+    if (!isPlaying || !isReplay || pending || frameError || !frame || frame.as_of !== activeAsOf) return;
+    const next = selectableTicks.find((tick) => tick.tick_closed_at > frame.as_of);
+    if (!next) {
+      setIsPlaying(false);
+      return;
+    }
+    const timer = window.setTimeout(() => handleScrub(next.tick_closed_at), PLAYBACK_STEP_MS);
+    return () => window.clearTimeout(timer);
+  }, [isPlaying, isReplay, pending, frameError, frame, activeAsOf, selectableTicks, handleScrub]);
 
   useEffect(() => {
-    if (!isPlaying || !isReplay) return;
-    const timer = window.setInterval(() => {
-      const { activeAsOf: current, selectableTicks: ticks, handleScrub: scrub } = playbackRef.current;
-      const next = ticks.find((t) => current === null || t.tick_closed_at > current);
-      if (!next) {
-        setIsPlaying(false);
-        return;
-      }
-      scrub(next.tick_closed_at);
-      if (next === ticks[ticks.length - 1]) setIsPlaying(false);
-    }, PLAYBACK_STEP_MS);
-    return () => window.clearInterval(timer);
-  }, [isPlaying, isReplay]);
-
-  useEffect(() => {
-    if (manifestError || staticError || frameError) setIsPlaying(false);
-  }, [manifestError, staticError, frameError]);
+    if (manifestError || frameError) setIsPlaying(false);
+  }, [manifestError, frameError]);
 
   const handleTogglePlay = () => {
     if (isPlaying) {
@@ -522,13 +527,17 @@ export function App() {
   // --- Brief ---------------------------------------------------------------
   const corridors = useMemo(() => staticPayload?.corridors ?? [], [staticPayload]);
   const corridorNames = useMemo(() => Object.fromEntries(corridors.map((c) => [c.corridor_id, c.name])), [corridors]);
-  const activeCorridor = search.corridor ?? null;
+  const invalidCorridor = search.corridor && staticPayload && !Object.hasOwn(corridorNames, search.corridor);
+  const activeCorridor = invalidCorridor ? null : search.corridor ?? null;
   const selectedId = search.selected ?? null;
-  const serviceAlerts = isReplay
-    ? (frame?.service_alerts ?? [])
-    : (liveAlerts?.alerts ?? []);
-  const serviceAlertsReferenceTime = frame?.as_of ?? (isReplay ? null : liveAlerts?.as_of ?? null);
-  const liveAlertsAsOf = isReplay ? null : liveAlerts?.as_of ?? null;
+  const now = Math.floor(Date.now() / 1000);
+  const liveView = liveAlertView(liveAlerts, health, now);
+  const nextChange = liveView.nextChange;
+  useEffect(() => {
+    if (isReplay || nextChange === null) return;
+    const timer = window.setTimeout(() => refreshAlertClock((n) => n + 1), Math.max(0, nextChange * 1000 - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [isReplay, nextChange]);
 
   const defaultBriefCorridor = useMemo(() => {
     if (activeCorridor) return activeCorridor;
@@ -542,7 +551,7 @@ export function App() {
   const briefCorridorId = briefCorridorChoice ?? defaultBriefCorridor;
 
   const requestBrief = () => {
-    if (!frame || frameLoading) return;
+    if (!frame || pending) return;
     setBriefOpen(true);
     setIsPlaying(false);
     briefCtrlRef.current?.abort();
@@ -590,30 +599,28 @@ export function App() {
     const params = new URLSearchParams();
     params.set("mode", effectiveMode);
     if (effectiveMode === "replay") {
-      const rec = recordingId ?? search.recording;
+      const rec = search.recording ?? recordingId;
       if (rec) params.set("recording", rec);
-      if (activeAsOf !== null) params.set("asOf", String(activeAsOf));
-      else if (search.asOf !== undefined) params.set("asOf", String(search.asOf));
+      if (frame) params.set("asOf", String(frame.as_of));
+      else if (search.asOf != null) params.set("asOf", String(search.asOf));
     }
     if (activeCorridor) params.set("corridor", activeCorridor);
-    if (selectedId) params.set("selected", selectedId);
+    if (selectedId && (!isReplay || !frame || selectedEvidence)) {
+      params.set("selected", selectedId);
+    }
+    if (kind) params.set("kind", kind);
     return `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-  }, [effectiveMode, recordingId, search.recording, search.asOf, activeAsOf, activeCorridor, selectedId]);
+  }, [effectiveMode, recordingId, search.recording, search.asOf, frame, activeCorridor, selectedId, selectedEvidence, kind]);
 
   // --- Render --------------------------------------------------------------
-  const staleRecording =
-    manifestError?.kind === "stale-recording"
-      ? manifestError
-      : staticError?.kind === "stale-recording"
-        ? staticError
-        : null;
+  const staleRecording = isReplay && manifestError?.kind === "stale-recording" ? manifestError : null;
 
   return (
-    <div className="app" data-mode={effectiveMode}>
+    <div className="app" data-mode={effectiveMode} data-frame-id={frame?.frame_id}>
       <nav className="skip-controls" aria-label="Dashboard shortcuts">
         {!briefOpen && <button onClick={() => document.getElementById("incident-filter")?.focus()}>Skip to incidents</button>}
         <button onClick={() => document.getElementById("brief-corridor")?.focus()}>Skip to handoff brief</button>
-        {isReplay && manifest && (
+        {isReplay && selectableTicks.length > 1 && (
           <button onClick={() => document.getElementById("replay-position")?.focus()}>Skip to replay position</button>
         )}
       </nav>
@@ -635,8 +642,7 @@ export function App() {
           <section className="app-panel app-panel--error stale-recording" role="alert" data-error-kind="stale-recording">
             <h2>Stale Recording Link</h2>
             <p>
-              Recording <code>{staleRecording.recordingId}</code> is no longer available (HTTP 404). This link points to
-              a replay that has been removed or replaced.
+              Recording <code>{staleRecording.recordingId}</code> could not be found. Check the link or load the default recording.
             </p>
             <div className="app-panel-actions">
               <button type="button" className="app-button app-button--primary" onClick={loadDefaultRecording}>
@@ -646,10 +652,11 @@ export function App() {
           </section>
         ) : null}
 
-        {manifestError?.kind === "error" ? (
+        {isReplay && manifestError?.kind === "error" ? (
           <section className="app-panel app-panel--error" role="alert" data-error-kind="manifest">
             <h2>Replay unavailable</h2>
-            <p>Could not load the replay recording: {manifestError.message}</p>
+            <p>Could not load the replay recording.</p>
+            <details><summary>Details</summary>{manifestError.message}</details>
             <div className="app-panel-actions">
               <button type="button" className="app-button" onClick={() => setManifestReload((n) => n + 1)}>
                 Retry
@@ -660,36 +667,46 @@ export function App() {
 
         {staticError?.kind === "error" ? (
           <div className="app-banner app-banner--warning" role="alert" data-error-kind="static">
-            Corridor geometry unavailable: {staticError.message}
+            Corridor geometry unavailable.
+            {isReplay && <button className="app-button" onClick={() => setGeometryReload((n) => n + 1)}>Retry map</button>}
+            <details><summary>Details</summary>{staticError.message}</details>
           </div>
         ) : null}
 
-        {isReplay && frameError?.kind === "not-found" ? (
-          <div className="app-banner app-banner--warning" role="alert" data-error-kind="frame-not-found">
-            <span>
-              No replay frame at {formatEtWithZone(frameError.asOf)} (<code>asOf={frameError.asOf}</code>) in this
-              recording.
-            </span>
-            {firstSelectableAsOf !== null ? (
-              <button type="button" className="app-button" onClick={() => handleJumpToFrame(firstSelectableAsOf)}>
-                Jump to first selectable tick ({formatEtWithZone(firstSelectableAsOf)})
+        {invalidCorridor && (
+          <div className="app-banner app-banner--warning" role="alert">
+            Unknown corridor. Showing all corridors.
+            <button className="app-button" onClick={() => handleCorridorChange(null)}>Clear corridor</button>
+          </div>
+        )}
+        {isReplay && search.asOf === null && firstSelectableAsOf !== null && (
+          <div className="app-banner app-banner--warning" role="alert">
+            Invalid replay time. Using the first frame.
+            <button className="app-button" onClick={() => handleJumpToFrame(firstSelectableAsOf)}>Use first frame</button>
+          </div>
+        )}
+        {isReplay && frameError && (
+          <div className="app-banner app-banner--warning" role="alert"
+            data-error-kind={frameError.kind === "not-found" ? "frame-not-found" : "frame"}>
+            <span>{frameError.kind === "not-found"
+              ? <>No replay frame at {formatEtWithZone(frameError.asOf)} (<code>asOf={frameError.asOf}</code>).</>
+              : "This frame could not be loaded."}</span>
+            <button className="app-button" onClick={() => setFrameReload((n) => n + 1)}>Retry frame</button>
+            {recoveryTick && (
+              <button className="app-button" onClick={() => handleJumpToFrame(recoveryTick.tick_closed_at)}>
+                Go to {recoveryTick.tick_closed_at === firstSelectableAsOf ? "first" : "next"} frame ({formatEtWithZone(recoveryTick.tick_closed_at)})
               </button>
-            ) : null}
+            )}
+            <details><summary>Details</summary>{frameError.message}</details>
           </div>
-        ) : null}
-
-        {isReplay && frameError?.kind === "error" ? (
-          <div className="app-banner app-banner--warning" role="alert" data-error-kind="frame">
-            Frame failed to load: {frameError.message}
-          </div>
-        ) : null}
+        )}
 
         {!isReplay && liveError?.kind === "no-live-frame" ? (
           <section className="app-panel app-panel--info" role="status" data-error-kind="no-live-frame">
             <h2>{health?.mode === "replay" ? "Server is in replay mode" : "Awaiting first live tick"}</h2>
             <p>
               {health?.mode === "replay"
-                ? "This server was started with MODE=replay, so there is no live feed to show."
+                ? "Live data is unavailable on this server."
                 : "The live poller has not closed its first tick yet. This view refreshes every 15 seconds."}
             </p>
             <div className="app-panel-actions">
@@ -713,7 +730,9 @@ export function App() {
             onChange={(e) => handleCorridorChange(e.target.value || null)}>
             <option value="">All corridors</option>
             {corridors.map((c) => (
-              <option key={c.corridor_id} value={c.corridor_id}>{c.name} ({c.route_ids.join(", ")})</option>
+              <option key={c.corridor_id} value={c.corridor_id}>
+                {c.route_ids.length ? `${c.route_ids.join(", ")} · ` : ""}{c.name}
+              </option>
             ))}
           </select>
           <CorridorMapPane
@@ -729,20 +748,28 @@ export function App() {
         <div className="ops-panel">
           {!briefOpen && (
             <ServiceAlertsPanel
-              alerts={serviceAlerts}
+              alerts={isReplay ? frame?.service_alerts ?? [] : liveView.alerts}
+              statusMessage={isReplay ? undefined : liveView.statusMessage}
               activeCorridor={activeCorridor}
               corridorNames={corridorNames}
-              referenceTime={serviceAlertsReferenceTime}
-              alertsAsOf={liveAlertsAsOf}
+              referenceTime={isReplay ? frame?.as_of ?? null : now}
+              alertsAsOf={isReplay ? null : liveView.asOf}
             />
           )}
           <IncidentFeed
             pendingCitation={pendingCitation}
+            staticPayload={staticPayload}
+            frameUnavailable={isReplay && !!(manifestError || frameError || (manifest && !selectableTicks.length))}
             hidden={briefOpen}
             kind={kind}
             onKindChange={(next) => {
-              setKind(next);
-              if (next && selectedId) handleSelectEvidence(null);
+              void navigate({
+                to: "/",
+                search: (prev: AppSearch) => ({
+                  ...prev, ...pinnedReplay(prev), kind: next || undefined,
+                  selected: next ? undefined : prev.selected,
+                }),
+              });
             }}
             frame={frame}
             activeCorridor={activeCorridor}
@@ -755,7 +782,8 @@ export function App() {
             open={briefOpen}
             onOpenChange={setBriefOpen}
             briefFrame={briefFrame}
-            frameLoading={frameLoading}
+            frameLoading={pending}
+            stations={staticPayload?.stations}
             mode={effectiveMode}
             frame={frame}
             corridors={corridors}
@@ -777,16 +805,20 @@ export function App() {
         </div>
       </main>
 
-      {isReplay && manifest && activeAsOf !== null ? (
+      {isReplay && !manifestError ? (
         <footer className="app-scrubber">
-          <ReplayScrubber
+          {manifest && activeAsOf !== null ? <ReplayScrubber
+            displayedAsOf={frame?.as_of ?? null}
+            failed={!!frameError}
             ticks={selectableTicks}
             currentAsOf={activeAsOf}
             isPlaying={isPlaying}
-            isLoadingFrame={frameLoading}
+            isLoadingFrame={pending}
             onScrub={handleJumpToFrame}
             onTogglePlay={handleTogglePlay}
-          />
+          /> : <div className="replay-scrubber" role="status">
+            <div className="replay-readout"><strong>Replay</strong><span>{manifest ? "No frames available" : "Loading recording…"}</span></div>
+          </div>}
         </footer>
       ) : null}
     </div>

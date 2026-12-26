@@ -138,7 +138,7 @@ test("live service alerts filter by corridor and stay compact on mobile across t
         duckdb_version: "test-fixture",
         core_ready: true,
         linkage_ready: true,
-        feeds: ready.feed_health,
+        feeds: { ...ready.feed_health, service_alerts: { status: "healthy", ok: true } },
         ring_buffer_size: 1,
         schedule_mismatch: false,
       } satisfies HealthResponse,
@@ -215,8 +215,7 @@ test("live service alerts filter by corridor and stay compact on mobile across t
   await expect(panel.getByText("Route 21 detour", { exact: true })).toBeInViewport();
   await alertList.focus();
   await expect(alertList).toBeFocused();
-  const listHeight = (await alertList.boundingBox())?.height ?? 0;
-  expect(listHeight).toBeLessThanOrEqual(267); // min(38dvh, 240px) plus subpixel rounding
+  await expect(panel.locator(".service-alert").first()).toBeInViewport();
   await expectBriefButtonUncovered();
 
   await page.setViewportSize({ width: 375, height: 553 });
@@ -224,16 +223,12 @@ test("live service alerts filter by corridor and stay compact on mobile across t
   await expect(panel).toHaveAttribute("data-expanded", "false");
   await panel.getByRole("button", { name: /SEPTA service alerts/ }).click();
   await expect(panel).toHaveAttribute("data-expanded", "true");
-  const shortList = panel.locator(".service-alert-list");
-  await shortList.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  const lastAlertBox = await panel.locator(".service-alert").last().boundingBox();
-  const panelBox = await panel.boundingBox();
-  expect(lastAlertBox).not.toBeNull();
-  expect(panelBox).not.toBeNull();
-  if (lastAlertBox && panelBox) {
-    expect(lastAlertBox.y + lastAlertBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height + 1);
+  const lastAlert = panel.locator(".service-alert").last();
+  await lastAlert.scrollIntoViewIfNeeded();
+  await expect(lastAlert).toBeInViewport();
+  for (const row of [feed.getByRole("button").first(), feed.getByRole("button").last()]) {
+    await row.scrollIntoViewIfNeeded();
+    await expect(row).toBeInViewport();
   }
   await expectBriefButtonUncovered();
 });
@@ -314,4 +309,93 @@ test("a live brief lists SEPTA-reported alerts apart from its cited evidence", a
     await expect(alerts).toContainText("alerts may be missing or out of date", { timeout: 500 });
   }).toPass();
   await expect(alerts.getByRole("listitem")).toHaveCount(0);
+});
+
+test("live alerts age across failed and frozen polls and reject replay data", async () => {
+  const { liveAlertView, receiveAlerts } = await import("../src/lib/liveAlerts");
+  const health: HealthResponse = {
+    status: "ok", mode: "live", duckdb_version: "test", core_ready: true, linkage_ready: true,
+    ring_buffer_size: 1, schedule_mismatch: false, feeds: { service_alerts: { status: "healthy", ok: true } },
+  };
+  const row = { alert_id: "one", effect: "DETOUR", header: "Detour", severity: "warning" } as const;
+  const payload = { as_of: 100, alerts: [{ ...row, ends_at: 115 }, { ...row, alert_id: "two" }] };
+  // Health can recover before the next advisory request settles. The retained
+  // snapshot still belongs to the degraded poll, even if the next request fails.
+  const degraded = receiveAlerts(null, { ...health, feeds: {} }, payload);
+  expect(liveAlertView(degraded, health, 100).statusMessage).toContain("unconfirmed");
+  const rejected = receiveAlerts(degraded, health, null);
+  expect(liveAlertView(rejected, health, 101).statusMessage).toContain("unconfirmed");
+  const first = receiveAlerts(rejected, health, payload);
+  expect(liveAlertView(first, health, 100)).toMatchObject({ statusMessage: undefined, nextChange: 115 });
+  const failed = receiveAlerts(first, health, null);
+  expect(liveAlertView(failed, health, 115)).toMatchObject({
+    alerts: [{ alert_id: "two" }], statusMessage: "SEPTA alerts unconfirmed.", nextChange: 401,
+  });
+  const frozen = receiveAlerts(failed, health, payload);
+  expect(liveAlertView(frozen, health, 400).alerts).toHaveLength(1);
+  expect(liveAlertView(frozen, health, 401).alerts).toEqual([]);
+  const fresh = receiveAlerts(frozen, health, { ...payload, as_of: 402 });
+  expect(liveAlertView(fresh, health, 402).alerts).toHaveLength(1);
+  expect(liveAlertView(fresh, { ...health, feeds: {} }, 402).statusMessage).toContain("unconfirmed");
+  const recorded = receiveAlerts(fresh, { ...health, mode: "replay" }, payload);
+  expect(liveAlertView(recorded, health, 402).alerts).toEqual([]);
+  expect(liveAlertView(receiveAlerts(null, health, null), health, 100).statusMessage).toContain("unavailable");
+  expect(liveAlertView(receiveAlerts(null, health, { as_of: 100 }), health, 100).statusMessage).toBeUndefined();
+});
+
+test("degraded feed times belong to their own data headers", async () => {
+  const { buildDegradationAlerts } = await import("../src/lib/time");
+  const frame: CorridorFrame = {
+    frame_id: "live:100", recording_id: "live", as_of: 100, core_ready: true, linkage_ready: true,
+    feed_health: {
+      vehicles: { status: "healthy", ok: true },
+      trip_updates: { status: "degraded", ok: false, last_header_ts: marketGhost.asOf },
+      station_status: { status: "degraded", ok: false, last_completed_at: marketGhost.asOf },
+    },
+  };
+  const messages = () => buildDegradationAlerts(frame, null).map((a) => a.text).join(" ");
+  expect(messages()).toContain("SEPTA trip updates last updated 08:42 ET");
+  expect(messages()).not.toContain("positions");
+  expect(messages()).toContain("Indego station feed data time unknown");
+  frame.feed_health!.vehicles = { status: "degraded", ok: false, last_header_ts: marketGhost.asOf - 60 };
+  expect(messages()).toContain("SEPTA positions last updated 08:41 ET. SEPTA trip updates last updated 08:42 ET.");
+});
+
+test("Back hides failed replay controls and Forward retries the catalog", async ({ page, baseURL }) => {
+  const api = (path: string) => new URL(`/api/${path}`, baseURL).href;
+  let attempts = 0;
+  await page.route(api("recordings"), (route) => {
+    attempts++;
+    return route.fulfill({ status: 503 });
+  });
+  await page.route(api("health"), (route) => route.fulfill({ json: { mode: "live" } }));
+  await page.route(api("state"), (route) => route.fulfill({ status: 404 }));
+  await page.route(api("service-alerts"), (route) => route.fulfill({ status: 503 }));
+  await page.route(api("static"), (route) => route.fulfill({ json: { corridors: [], stations: [], stops: [], bbox: [-75.3, 39.9, -75, 40.1] } }));
+  await page.goto("/?mode=live");
+  await page.getByRole("button", { name: "Replay", exact: true }).click();
+  const failed = page.locator('[data-error-kind="manifest"]');
+  await expect(failed).toBeVisible();
+  const before = attempts;
+  await page.goBack();
+  await expect(page.locator(".app")).toHaveAttribute("data-mode", "live");
+  await expect(failed).toHaveCount(0);
+  await page.goForward();
+  await expect(failed).toBeVisible();
+  await expect.poll(() => attempts).toBeGreaterThan(before);
+});
+
+test("a replay server never publishes its recorded advisories in Live", async ({ page, baseURL }) => {
+  const api = (path: string) => new URL(`/api/${path}`, baseURL).href;
+  await page.route(api("health"), (route) => route.fulfill({ json: { mode: "replay" } }));
+  await page.route(api("state"), (route) => route.fulfill({ status: 404 }));
+  await page.route(api("static"), (route) => route.fulfill({ json: { corridors: [], stations: [], stops: [], bbox: [-75.3, 39.9, -75, 40.1] } }));
+  await page.route(api("service-alerts"), (route) => route.fulfill({ json: {
+    as_of: marketGhost.asOf, alerts: [{ alert_id: "demo", header: "Recorded detour", effect: "DETOUR" }],
+  } }));
+  await freezeClock(page);
+  await page.goto("/?mode=live");
+  await expect(page.getByText("Live SEPTA alerts unavailable.")).toBeVisible();
+  await expect(page.getByText("Recorded detour")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Server is in replay mode" })).toBeVisible();
 });

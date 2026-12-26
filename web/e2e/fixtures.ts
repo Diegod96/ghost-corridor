@@ -59,6 +59,12 @@ export async function expectFrameAt(page: Page, asOf: number) {
     hour: "2-digit",
     minute: "2-digit",
   });
+  const app = page.locator(".app");
+  await expect(app).toHaveAttribute("data-frame-id", new RegExp(`:${asOf}$`));
+  if (await app.getAttribute("data-mode") === "replay") {
+    await expect(page.locator(".replay-scrubber")).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator('[data-error-kind^="frame"]')).toHaveCount(0);
+  }
   await expect(page.locator(".replay-readout strong, .live-time")).toContainText(`${time} ET`);
 }
 
