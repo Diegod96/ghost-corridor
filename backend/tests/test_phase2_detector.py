@@ -867,6 +867,50 @@ def test_stalled_excludes_vehicles_at_a_trip_terminal():
     assert _ids(frame, "late") == {"STALL_TERM"}  # within 150 m of its first stop
 
 
+@pytest.mark.parametrize("minute", [2, 4], ids=["history", "latest"])
+@pytest.mark.parametrize(
+    ("disabled", "starvation", "overflow"),
+    [
+        ("is_installed", False, False),
+        ("is_renting", False, True),
+        ("is_returning", True, False),
+    ],
+)
+def test_indego_station_eligibility(minute: int, disabled: str, starvation: bool, overflow: bool):
+    w = _World()
+    start = w.t(8)
+    for i in range(5):
+        t = start + 60 * i
+        w.tick(t, septa=False, stations=[("ST_A", t, 6 - i, 14 + i), ("ST_B", t, 14 + i, 6 - i)])
+    w.con.execute(
+        f"UPDATE station_status SET {disabled} = false WHERE last_reported = ?",
+        [start + 60 * minute],
+    )
+    frame = w.frame(start + 240)
+    assert _ids(frame, "dock_starvation", "station_id") == ({"ST_A"} if starvation else set())
+    assert _ids(frame, "dock_overflow", "station_id") == ({"ST_B"} if overflow else set())
+
+    # A new eligible report restores the fifth usable point in each series.
+    t = start + 300
+    w.tick(t, septa=False, stations=[("ST_A", t, 1, 19), ("ST_B", t, 19, 1)])
+    frame = w.frame(t)
+    assert _ids(frame, "dock_starvation", "station_id") == {"ST_A"}
+    assert _ids(frame, "dock_overflow", "station_id") == {"ST_B"}
+
+
+def test_indego_uninstalled_latest_blocks_older_forecast_and_linkage():
+    w, ticks = _linkage_world()
+    t = ticks[-1]
+    assert _ids(w.frame(t), "coincident_pressure") == {"GHOST4"}
+    w.con.execute("UPDATE station_status SET is_installed = false WHERE last_reported = ?", [t])
+    # A later receipt of the same report cannot supersede the first receipt.
+    w.tick(t + 60, septa=False, stations=[("ST_A", t, 3, 17)])
+    for as_of in (t, t + 60):
+        frame = w.frame(as_of)
+        assert not _ids(frame, "dock_starvation", "station_id")
+        assert not _ids(frame, "coincident_pressure")
+
+
 def test_indego_rebalance_jump_resets_window():
     w = _World()
     t0 = w.t(8)
