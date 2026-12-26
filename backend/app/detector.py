@@ -797,6 +797,23 @@ class _Detector:
 
     # -------------------------------------------------------- bunching
 
+    def _batch_curated_stops(self, missing: set[tuple[str, str]]) -> None:
+        """Fetch complete lists only for uncached keys needed by this healthy poll."""
+        if len(missing) < 2 or len({trip_id for _, trip_id in missing}) == 1:
+            return
+        corridors, trips = zip(*sorted(missing), strict=True)
+        grouped: dict[tuple[str, str], list[tuple[int, str, int, int]]] = defaultdict(list)
+        for corridor, trip_id, seq, sid, arr, dep in self.q(
+            "SELECT corridor_id, trip_id, stop_sequence, stop_id, arrival_sec, departure_sec "
+            "FROM curated_stop_times SEMI JOIN "
+            "(SELECT unnest(?::VARCHAR[]) AS corridor_id, unnest(?::VARCHAR[]) AS trip_id) "
+            "USING (corridor_id, trip_id) "
+            "ORDER BY corridor_id, trip_id, stop_sequence, stop_id",
+            [corridors, trips],
+        ):
+            grouped[(corridor, trip_id)].append((seq, sid, arr, dep))
+        self._curated_stops.update(grouped)
+
     def bunched_pairs(
         self, tu: _Poll, t: int, canceled: set[TripKey]
     ) -> dict[tuple[str, str, int | None, str, str], tuple[int, str, int, int]]:
@@ -806,6 +823,22 @@ class _Detector:
         by_stop: dict[tuple[str, str, int | None, str], list[tuple[int, str, int]]] = defaultdict(
             list
         )
+        rows = self.stu_rows[tu.poll_id]
+        resolved: dict[tuple[str, str | None], _Trip | None] = {}
+        missing = set()
+        for corridor_id, _, _, trip_id, start_date, _, _, _, _ in rows:
+            key = (trip_id, start_date)
+            if key not in resolved:
+                trip = self.schedule.resolve(trip_id, start_date, t)
+                resolved[key] = (
+                    trip
+                    if isinstance(trip, _Trip) and (trip.trip_id, trip.service_date) not in canceled
+                    else None
+                )
+            if resolved[key] is not None and (corridor_id, trip_id) not in self._curated_stops:
+                missing.add((corridor_id, trip_id))
+        self._batch_curated_stops(missing)
+
         terminal: dict[tuple[str, str], set[str]] = {}
         for (
             corridor_id,
@@ -814,12 +847,12 @@ class _Detector:
             trip_id,
             start_date,
             stop_id,
-            _seq,
+            _,
             arr_sec,
             predicted,
-        ) in self.stu_rows[tu.poll_id]:
-            trip = self.schedule.resolve(trip_id, start_date, t)
-            if not isinstance(trip, _Trip) or (trip.trip_id, trip.service_date) in canceled:
+        ) in rows:
+            trip = resolved[(trip_id, start_date)]
+            if trip is None:
                 continue
             tkey = (corridor_id, trip_id)
             if tkey not in terminal:
