@@ -275,21 +275,19 @@ def _translated_text(translated: Any) -> str | None:
 
 
 def _alert_active_period(
-    alert: Any, header_ts: int | None
+    alert: Any, as_of: int | None
 ) -> tuple[bool, int | None, int | None]:
-    """Active at the feed header timestamp; no active_period means active indefinitely."""
+    """Select only periods containing the snapshot instant. Unscheduled alerts are indefinite."""
     periods = list(alert.active_period)
     if not periods:
         return True, None, None
+    if as_of is None:
+        return False, None, None
     active: list[tuple[int | None, int | None]] = []
     for period in periods:
         start = _opt(period, "start")
         end = _opt(period, "end")
-        if (
-            header_ts is None
-            or (start is None or start <= header_ts)
-            and (end is None or end > header_ts)
-        ):
+        if (start is None or start <= as_of) and (end is None or end > as_of):
             active.append((start, end))
     if not active:
         return False, None, None
@@ -319,16 +317,17 @@ def _informed_entity_matches(alert: Any) -> set[tuple[str, str | None]]:
     return matches
 
 
-def decode_service_alerts(raw: bytes) -> DecodedServiceAlerts:
+def decode_service_alerts(raw: bytes, *, completed_at: int | None = None) -> DecodedServiceAlerts:
     """Filter active alerts to curated Philadelphia corridors and route/stop matches."""
     feed = _parse(raw)
     header_ts = _header_ts(feed)
+    as_of = header_ts if header_ts is not None else completed_at
     rows: list[ServiceAlertRow] = []
     for index, entity in enumerate(feed.entity):
         if entity.is_deleted or not entity.HasField("alert"):
             continue
         alert = entity.alert
-        active, active_start, active_end = _alert_active_period(alert, header_ts)
+        active, active_start, active_end = _alert_active_period(alert, as_of)
         if not active:
             continue
         matches = _informed_entity_matches(alert)

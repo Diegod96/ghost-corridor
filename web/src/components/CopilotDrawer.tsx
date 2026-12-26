@@ -16,6 +16,7 @@ export interface CopilotDrawerProps {
   mode: "replay" | "live";
   frame: CorridorFrame | null;
   corridors: StaticCorridorGeometry[];
+  stations?: components["schemas"]["StaticStation"][];
   activeCorridor: string | null;
   selectedEvidenceId: string | null;
   brief: ShiftBrief | null;
@@ -43,10 +44,12 @@ function corridorOptions(corridors: StaticCorridorGeometry[], frame: CorridorFra
   return ids.map((id) => ({ id, label: names.get(id) ?? id }));
 }
 
-/** Plain-language hint for the API's known brief failures; the raw message stays visible. */
-function errorHint(message: string): string | null {
-  if (/410|frame_expired/i.test(message)) return "That frame has aged out of the live ring buffer. Request a brief for the current frame.";
-  if (/live_mode_disabled/i.test(message) || /\b400\b/.test(message)) return "Live briefs are disabled on this server. Switch to Replay.";
+/** Plain-language hint for the API's known brief failures; retain diagnostics on demand. */
+function errorHint(message: string, mode: CopilotDrawerProps["mode"]): string | null {
+  if (/\b410\b|frame_expired/i.test(message)) return mode === "replay"
+    ? "No saved brief is available for this frame. Choose another time or recording."
+    : "This frame has expired. Request a brief for the current frame.";
+  if (mode === "live" && /live_mode_disabled/i.test(message)) return "Live briefs are disabled on this server. Switch to Replay.";
   if (/frame_id/i.test(message)) return "The brief's frame no longer matches. Refresh for the current frame.";
   return null;
 }
@@ -59,6 +62,7 @@ export function CopilotDrawer({
   mode,
   frame,
   corridors,
+  stations = [],
   activeCorridor,
   selectedEvidenceId,
   brief,
@@ -75,6 +79,8 @@ export function CopilotDrawer({
   const corridorNames = useMemo(() => Object.fromEntries(corridors.map((c) => [c.corridor_id, c.name])), [corridors]);
   const corridorName = (id: string) => corridorNames[id] ?? id;
 
+  const routes = corridors.find((c) => c.corridor_id === briefCorridorId)?.route_ids;
+
   const back = useRef<HTMLButtonElement>(null);
   const requestButton = useRef<HTMLButtonElement>(null);
   const article = useRef<HTMLElement>(null);
@@ -87,7 +93,14 @@ export function CopilotDrawer({
 
   const actionLabel = mode === "replay" ? "Open handoff brief" : "Generate Brief";
   const isPinnedElsewhere = brief !== null && frame !== null && brief.frame_id !== frame.frame_id;
-  const hint = briefError ? errorHint(briefError) : null;
+  const hint = briefError ? errorHint(briefError, mode) : null;
+
+  // Replace only complete station references in template prose. Preserve IDs in evidence.
+  const readable = (text: string) => brief?.source !== "template" ? text :
+    text.replace(/\bstation ([\w-]+)/gi, (match, id) => stations.find((s) => s.station_id === id)?.name || match);
+  const summary = brief?.source === "template"
+    ? brief.summary.replace(/^\d+ evidence items? active on .+? at \d{2}:\d{2} ET\. /, "")
+    : brief?.summary;
 
   const handleCitation = (evidenceId: string) => {
     const jumpAsOf = mode === "replay" ? brief?.as_of : undefined;
@@ -110,21 +123,26 @@ export function CopilotDrawer({
             </button>
           )}
         </div>
-        <select
-          id="brief-corridor"
-          className="copilot-corridor"
-          aria-label="Brief corridor"
-          value={briefCorridorId}
-          onChange={(event) => onBriefCorridorChange(event.target.value)}
-        >
-          {options.length === 0 ? <option value="">No corridors</option> : null}
-          {options.map((o) => (
-            <option key={o.id} value={o.id}>
-              {o.label}
-              {o.id === activeCorridor ? " (filtered)" : ""}
-            </option>
-          ))}
-        </select>
+        <div className="brief-picker">
+          <select
+            id="brief-corridor"
+            className="copilot-corridor"
+            aria-label="Brief corridor"
+            value={briefCorridorId}
+            onChange={(event) => onBriefCorridorChange(event.target.value)}
+          >
+            {options.length === 0 ? <option value="">No corridors</option> : null}
+            {options.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+                {o.id === activeCorridor ? " (filtered)" : ""}
+              </option>
+            ))}
+          </select>
+          {!!routes?.length && (
+            <span aria-hidden="true">Route{routes.length > 1 ? "s" : ""} {routes.join(", ")} <Icon name="down" size={15} /></span>
+          )}
+        </div>
         <button
           type="button"
           ref={requestButton}
@@ -139,8 +157,8 @@ export function CopilotDrawer({
 
       {open && briefError ? (
         <div className="copilot-error" role="alert">
-          <strong>Brief unavailable.</strong> {hint ?? briefError}
-          {hint ? <span className="copilot-error-detail"> ({briefError})</span> : null}
+          <strong>Brief unavailable.</strong> {hint ?? "Try requesting the brief again."}
+          <details><summary>Technical details</summary>{briefError}</details>
         </div>
       ) : null}
 
@@ -180,14 +198,14 @@ export function CopilotDrawer({
           ) : null}
 
           <h3 className="copilot-headline">{brief.headline}</h3>
-          <p className="copilot-summary">{brief.summary}</p>
+          <p className="copilot-summary">{readable(summary ?? "")}</p>
 
           {brief.actions && brief.actions.length > 0 ? (
             <>
               <h4>Recommended actions</h4>
               <ul className="copilot-actions">
                 {brief.actions.map((action, index) => (
-                  <li key={index}>{action}</li>
+                  <li key={index}>{readable(action)}</li>
                 ))}
               </ul>
             </>

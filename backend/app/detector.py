@@ -950,6 +950,8 @@ class _Detector:
             if not rows:
                 continue
             latest = rows[-1]
+            if as_of - latest[0] > cfg.indego_freshness_s:
+                continue
             info = self.stations.get(station_id)
             capacity = info[3] if info and info[3] > 0 else latest[1] + latest[2]
             if capacity <= 0:

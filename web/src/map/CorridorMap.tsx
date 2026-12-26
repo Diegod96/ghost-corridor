@@ -1,8 +1,9 @@
 import { createPortal } from "react-dom";
 import { Icon } from "../components/Icon";
 import { EVIDENCE_KIND_META } from "../lib/time";
+import { placeLabels } from "./placeLabels";
 import { corridorColor } from "./colors";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { GPUInitializationError, Map as MapLibreMap, Marker, setWorkerUrl } from "maplibre-gl";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import type { AppMode, CorridorFrame, EvidenceRecord, StaticPayload } from "../api/client";
@@ -269,9 +270,10 @@ export function CorridorMap({
   const fit = useCallback((animate: boolean) => {
     const map = mapRef.current;
     if (!map || !bounds || !map.getContainer().clientHeight) return;
-    const small = map.getContainer().clientHeight < 400 || map.getContainer().clientWidth < 500;
+    const { clientHeight, clientWidth } = map.getContainer();
+    const small = clientHeight < 400 || clientWidth < 500;
     const padding = small
-      ? { top: 95, bottom: 34, left: 32, right: 50 }
+      ? { top: Math.min(95, clientHeight / 2), bottom: 26, left: 32, right: 50 }
       : { top: 98, bottom: 106, left: 86, right: 86 };
     map.fitBounds(bounds, { padding, maxZoom: 15, duration: animate && !prefersReducedMotion() ? 450 : 0 });
   }, [bounds]);
@@ -292,8 +294,23 @@ export function CorridorMap({
       const coords = ev && resolveEvidenceCoords(ev, staticPayload);
       if (reset || !coords) fit(false);
       if (coords) {
-        const compact = map.getContainer().clientHeight < 250;
-        map.easeTo({ center: coords, offset: [0, compact ? 30 : 0], duration: prefersReducedMotion() ? 0 : 350 });
+        const canvas = map.getContainer();
+        const height = canvas.clientHeight;
+        let offset = height < 250 ? Math.min(52, height / 2 - 14) : 0;
+        // A second pin just above the selection can straddle the compact filter row.
+        // Pan only enough to clear it, without pulling offscreen reports into the row.
+        const filter = canvas.closest(".app-map")?.querySelector(".ops-corridor-filter");
+        if (offset && filter) {
+          const top = filter.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top;
+          const center = map.project(coords);
+          for (const item of filterEvidence(frame?.evidence, corridor)) {
+            const location = resolveEvidenceCoords(item, staticPayload);
+            if (!location) continue;
+            const y = height / 2 + offset + map.project(location).y - center.y;
+            if (y >= 44 && y < top + 44) offset = Math.min(height / 2 - 14, offset + top + 44 - y);
+          }
+        }
+        map.easeTo({ center: coords, offset: [0, offset], duration: prefersReducedMotion() ? 0 : 350 });
       }
     };
     position(previousFit.current !== fit);
@@ -321,7 +338,9 @@ export function CorridorMap({
     <div className="corridor-map" data-map-status={status} data-basemap={basemap}>
       <div ref={containerRef} className="map-canvas" />
       {basemap === "bare-fallback" && (
-        <div className="map-basemap-badge" role="status">Basemap unavailable · Local geometry</div>
+        <div className="map-basemap-badge" role="status" title="Basemap unavailable · Local geometry">
+          <span>Basemap unavailable · Local geometry</span><b aria-hidden="true">Local map</b>
+        </div>
       )}
       {status === "ready" && mapRef.current && (
         <MapPins map={mapRef.current} evidence={visibleEvidence} staticPayload={staticPayload}
@@ -393,9 +412,30 @@ function MapFallbackPanel({
 // MapLibre owns the position, React owns the button and its accessible state.
 function MapMarker({ map, coords: [lon, lat], children }: { map: MapLibreMap; coords: LngLat; children: ReactNode }) {
   const [element] = useState(() => document.createElement("div"));
-  useEffect(() => {
-    const marker = new Marker({ element, anchor: "bottom" }).setLngLat([lon, lat]).addTo(map);
-    return () => { marker.remove(); };
+  const marker = useRef<Marker | null>(null);
+  useLayoutEffect(() => {
+    const pin = new Marker({ element, anchor: "bottom" });
+    marker.current = pin;
+    return () => {
+      const focused = element.contains(document.activeElement)
+        ? element.querySelector<HTMLButtonElement>(".map-pin")?.dataset.evidenceId : null;
+      pin.remove();
+      marker.current = null;
+      // A zoom can replace a group entirely. Keep keyboard navigation on the same report.
+      if (focused) queueMicrotask(() => {
+        if (document.activeElement !== document.body) return;
+        const id = CSS.escape(focused);
+        const target = document.querySelector<HTMLButtonElement>(`.map-pin[data-evidence-id="${id}"]`)
+          ?? document.querySelector<HTMLButtonElement>(`.incident-card[data-evidence-id="${id}"]`);
+        target?.focus();
+      });
+    };
+  }, [element, map]);
+  useLayoutEffect(() => {
+    const pin = marker.current;
+    if (!pin) return;
+    pin.setLngLat([lon, lat]);
+    if (!element.isConnected) pin.addTo(map);
   }, [element, map, lon, lat]);
   return createPortal(children, element);
 }
@@ -411,6 +451,22 @@ function MapPins({ map, evidence, staticPayload, corridor, selectedId, onSelectE
     map.on("moveend", refresh);
     return () => { map.off("moveend", refresh); };
   }, [map]);
+
+  useLayoutEffect(() => {
+    const canvas = map.getContainer();
+    const layout = () => placeLabels(canvas);
+    const observer = new ResizeObserver(layout);
+    canvas.closest(".app-map")?.querySelectorAll(
+      ".map-key, .map-basemap-badge, .ops-corridor-filter, .maplibregl-ctrl-attrib, .map-label, .map-pin strong",
+    ).forEach((node) => observer.observe(node));
+    const pending = requestAnimationFrame(layout);
+    map.on("moveend", layout);
+    return () => {
+      cancelAnimationFrame(pending);
+      observer.disconnect();
+      map.off("moveend", layout);
+    };
+  });
 
   const groups: { coords: LngLat; point: ReturnType<MapLibreMap["project"]>; items: EvidenceRecord[] }[] = [];
   for (const ev of evidence) {
@@ -439,19 +495,23 @@ function MapPins({ map, evidence, staticPayload, corridor, selectedId, onSelectE
           </MapMarker>
         );
       })}
-      {groups.map(({ coords, point, items }) => {
-        // Offscreen buttons would be invisible tab stops. The full list stays available in the feed.
-        if (point.x < 18 || point.x > clientWidth - 18 || point.y < 44 || point.y > clientHeight) return null;
+      {groups.map(({ coords, point: anchor, items }) => {
         const index = items.findIndex((ev) => ev.evidence_id === selectedId);
         const active = index >= 0;
         const ev = items[Math.max(index, 0)];
+        const position = active ? resolveEvidenceCoords(ev, staticPayload) ?? coords : coords;
+        // A selected member can be visible even when the first pin in its group is offscreen.
+        const point = active ? map.project(position) : anchor;
+        const offscreen = point.x < 18 || point.x > clientWidth - 18 || point.y < 44 || point.y > clientHeight;
+        // Keep the focused group mounted while the camera pans to its next member.
+        // An offscreen selection must not create an invisible tab stop.
+        if (offscreen && !active) return null;
         const meta = EVIDENCE_KIND_META[ev.kind];
         const next = items[(index + 1) % items.length];
-        const label = `${meta.label} · ${ev.summary}`;
-        const position = active ? resolveEvidenceCoords(ev, staticPayload) ?? coords : coords;
+        const label = `${meta.label} · ${ev.summary} · ${staticPayload?.corridors.find((line) => line.corridor_id === ev.corridor_id)?.name ?? ev.corridor_id}`;
         return (
           <MapMarker key={coords.join(",")} map={map} coords={position}>
-            <button className="map-pin" data-category={meta.category} data-evidence-id={ev.evidence_id}
+            <button className="map-pin" tabIndex={offscreen ? -1 : 0} data-category={meta.category} data-evidence-id={ev.evidence_id}
               aria-pressed={active} title={label}
               aria-label={items.length > 1 ? `${label} · ${items.length} reports here, select to cycle` : label}
               onClick={() => onSelectEvidence(active && items.length === 1 ? null : next.evidence_id)}>

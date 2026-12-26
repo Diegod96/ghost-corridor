@@ -124,7 +124,7 @@ def _decode_and_commit(
                     header_ts, max_ts, count = t.header_ts, t.max_entity_ts, len(t.trip_rows)
                     decoded = [("trip_updates", t.trip_rows), ("stop_time_updates", t.stop_time_rows)]
                 elif o.feed == "service_alerts":
-                    a = decode_service_alerts(o.payload)
+                    a = decode_service_alerts(o.payload, completed_at=o.completed_at)
                     header_ts, max_ts = a.header_ts, a.max_entity_ts
                     count = len({row.alert_id for row in a.rows})
                     decoded = [("service_alerts", a.rows)]

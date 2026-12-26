@@ -10,6 +10,7 @@ interface ServiceAlertsPanelProps {
   corridorNames: Record<string, string>;
   referenceTime: number | null;
   alertsAsOf: number | null;
+  statusMessage?: string;
 }
 
 const SEVERITY_LABELS: Record<string, string> = {
@@ -120,6 +121,7 @@ export function ServiceAlertsPanel({
   corridorNames,
   referenceTime,
   alertsAsOf,
+  statusMessage,
 }: ServiceAlertsPanelProps) {
   const narrow = useNarrowLayout();
   const [expanded, setExpanded] = useState(!narrow);
@@ -128,16 +130,18 @@ export function ServiceAlertsPanel({
     setExpanded(!narrow);
   }, [narrow]);
 
-  if (!alerts.length) return null;
   const visible = activeCorridor
     ? alerts.filter((alert) => (alert.corridor_ids ?? []).includes(activeCorridor))
     : alerts;
-  if (!visible.length) return null;
+  if (!visible.length) return statusMessage
+    ? <p className="service-alert-status" role="status">{statusMessage}</p>
+    : null;
   const sortedVisible = [...visible].sort(
     (a, b) =>
       (SEVERITY_RANK[a.severity ?? "warning"] ?? 9) -
       (SEVERITY_RANK[b.severity ?? "warning"] ?? 9),
   );
+  const source = statusMessage ? "Unconfirmed" : alertsAsOf === null ? "Recorded" : "Active";
   const top = sortedVisible[0];
   const topSeverity = top.severity ?? "warning";
   const topLabel = SEVERITY_LABELS[topSeverity] ?? topSeverity;
@@ -148,6 +152,7 @@ export function ServiceAlertsPanel({
       aria-label="Service alerts"
       data-expanded={expanded}
     >
+      {statusMessage && <p className="service-alert-status" role="status">{statusMessage}</p>}
       <header className="service-alerts-header">
         <h2>
           <button
@@ -161,13 +166,15 @@ export function ServiceAlertsPanel({
             <span className="service-alerts-heading">SEPTA service alerts</span>
             <span className="service-alert-count">{visible.length}</span>
             <span className="sr-only">
-              {visible.length === 1 ? " active alert" : " active alerts"}
+              {source.toLowerCase()} {visible.length === 1 ? "alert" : "alerts"}
             </span>
             {!expanded && (
               <span className="service-alerts-preview">{topLabel} · {top.header}</span>
             )}
-            {expanded && alertsAsOf !== null && (
+            {alertsAsOf !== null ? (
               <span className="service-alerts-asof">as of {formatEtWithZone(alertsAsOf)}</span>
+            ) : referenceTime !== null && (
+              <span className="service-alerts-asof">Recorded at {formatEtWithZone(referenceTime)}</span>
             )}
             <span className="service-alerts-chevron" aria-hidden="true">
               <Icon name="down" size={15} />
@@ -176,7 +183,7 @@ export function ServiceAlertsPanel({
         </h2>
       </header>
       <div id={listId} className="service-alerts-body" hidden={!expanded}>
-        <ul className="service-alert-list" tabIndex={0} aria-label="Active service alerts">
+        <ul className="service-alert-list" tabIndex={0} aria-label={`${source} service alerts`}>
           {sortedVisible.map((alert) => (
             <ServiceAlertItem key={alert.alert_id} alert={alert} corridorNames={corridorNames}
               referenceTime={referenceTime} />
