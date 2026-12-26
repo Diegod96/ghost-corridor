@@ -24,7 +24,7 @@ from app.db import (
     load_tables_from_parquet,
     open_connection,
 )
-from app.detector import active_service_ids, compute_frame, service_day_origin_epoch
+from app.detector import _Detector, active_service_ids, compute_frame, service_day_origin_epoch
 from app.feeds import FeedFetchOutcome
 from app.schemas import CorridorFrame, EvidenceKind, FeedName, RecordingManifest
 from app.tick import FeedFetcher, run_tick
@@ -1041,6 +1041,94 @@ def test_recorded_evidence_language_and_unique_ids(recorded_frames: Mapping[int,
         for e in frame.evidence:
             text = f"{e.summary} {e.relationship or ''}".lower()
             assert not any(b in text for b in banned), (_hm(t), e.evidence_id)
+
+
+class _StopProbe(_Detector):
+    def __init__(self, w: _World, t: int) -> None:
+        super().__init__(w.con, t, "test", DETECTION_CONFIG)
+        self.lookups: list[str] = []
+
+    def q(self, sql, params=()):
+        if "FROM curated_stop_times " in sql and "stop_sequence" in sql:
+            self.lookups.append("lazy" if "WHERE corridor_id = ?" in sql else "batch")
+        return super().q(sql, params)
+
+
+def test_bunching_batches_only_needed_keys_and_preserves_fallbacks():
+    w = _World()
+    t = w.t(8)
+    stops = [("S_A", hms(7)), ("S_B", hms(8, 10)), ("S_A", hms(8, 20))]
+    for tid in ("A", "B", "C"):
+        w.trip(tid, stops=stops)
+    w._insert(
+        "curated_stop_times",
+        [
+            ("other", "A", "R1", 0, "S_B", 1, hms(8), hms(8)),
+            ("other", "B", "R1", 0, "S_C", 1, hms(9), hms(9)),
+        ],
+    )
+    w.tick(
+        t,
+        gps={"A": MID},
+        predicted=["A", "B"],
+        canceled=["C"],
+        stus=[w.stu(tid, "S_B", t + 120) for tid in ("A", "A", "B", "C")],
+    )
+    detector = _StopProbe(w, t)
+    detector.run()
+    assert detector.lookups == ["batch"]
+    assert set(detector._curated_stops) == {("syn", "A"), ("syn", "B"), ("other", "A")}
+    trip = detector.schedule.trips[("A", w.ymd)]
+    expected = [(i, sid, sec, sec) for i, (sid, sec) in enumerate(stops, 1)]
+    for _ in range(2):
+        detector.load_rt()
+        detector.walk()
+        assert detector.curated_stops("syn", trip) == expected
+        assert detector.curated_stops("absent", trip) == []
+    assert detector.lookups == ["batch", "lazy"]
+
+
+@pytest.mark.parametrize("case", ["missing", "rejected", "singleton", "stale"])
+def test_bunching_skips_unusable_updates_and_keeps_singletons_lazy(case):
+    w = _World()
+    t = w.t(8)
+    for tid in ("A", "B", "C"):
+        w.trip(tid, stops=[("S_B", hms(8, 10))])
+    stus = [
+        w.stu("C", "S_B", t),
+        w.stu("B", "S_B", t, "bad"),
+        {**w.stu("A", "S_B", t), "schedule_relationship": "SKIPPED"},
+    ]
+    if case != "rejected":
+        stus.extend([w.stu("A", "S_B", t)] * 2)
+    if case in ("missing", "stale"):
+        stus.append(w.stu("B", "S_B", t))
+    w.tick(t, gps={"A": MID}, predicted=["A", "B"], canceled=["C"], stus=stus)
+    if case == "missing":
+        w.con.execute("DELETE FROM polls WHERE feed = 'vehicles'")
+    if case == "stale":
+        t += 600
+        w.tick(t, gps={"A": MID}, predicted=["A"], v_header=t - 600, stus=[w.stu("C", "S_B", t)])
+    detector = _StopProbe(w, t)
+    detector.run()
+    assert detector.lookups == {"singleton": ["lazy"], "stale": ["batch"]}.get(case, [])
+
+
+def test_bunching_ambiguous_service_does_not_trigger_batch():
+    w = _World()
+    t = w.t(4)
+    w.trip("AMB", start=hms(5), end=hms(27), stops=[("S_B", hms(6))])
+    w.trip("OK", start=hms(3), end=hms(6), stops=[("S_B", hms(5))])
+    w.tick(
+        t,
+        gps={"OK": MID},
+        predicted=["OK"],
+        stus=[{**w.stu("AMB", "S_B", t), "start_date": None}, w.stu("OK", "S_B", t)],
+    )
+    detector = _StopProbe(w, t)
+    detector.run()
+    assert detector.lookups == ["lazy"]
+    assert set(detector._curated_stops) == {("syn", "OK")}
 
 
 def test_bunching_short_headway_on_time_not_flagged_and_normal_headway_flagged():
